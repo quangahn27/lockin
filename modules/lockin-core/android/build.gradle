@@ -1,0 +1,23 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.lockincore'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.lockincore"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // JUnit: chỉ dùng để chạy unit test trên máy Mac, KHÔNG đóng gói vào APK.
+  testImplementation 'junit:junit:4.13.2'
+}

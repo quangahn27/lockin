@@ -1,0 +1,61 @@
+# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# macOS
+.DS_Store
+*.pem
+
+# local env files
+.env*.local
+
+# typescript
+*.tsbuildinfo
+
+# generated native folders
+/ios
+/android
+
+# ---- LockIn ----
+# Tài liệu dự án: chỉ giữ trên máy, không đẩy lên git
+DESIGN.md
+CLAUDE.md
+AGENTS.md
+.claude/
+
+# Keystore và mật khẩu ký APK (vốn nằm ở ~/.lockin-keystore/, chặn thêm cho chắc)
+*.keystore
+signing.properties
+.lockin-keystore/
+
+# Kết quả build của module Kotlin (Gradle tự sinh)
+modules/*/android/build/
+modules/*/android/.gradle/
+.cxx/
+
+# Cài đặt riêng của trình soạn thảo
+.vscode/

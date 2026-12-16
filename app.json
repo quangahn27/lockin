@@ -1,0 +1,24 @@
+{
+  "expo": {
+    "name": "LockIn",
+    "slug": "lockin",
+    "version": "1.0.0",
+    "scheme": "lockin",
+    "platforms": ["android"],
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "backgroundColor": "#000000",
+    "android": {
+      "package": "com.finalstyle.lockin",
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "backgroundColor": "#000000",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": ["expo-router", "./plugins/withReleaseSigning"]
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "lockin",
+  "version": "1.0.0",
+  "main": "expo-router/entry",
+  "private": true,
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "native:prebuild": "expo prebuild --platform android --clean",
+    "build:apk": "cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a",
+    "typecheck": "tsc --noEmit",
+    "test:native": "cd android && ./gradlew :lockin-core:testDebugUnitTest",
+    "lint": "expo lint"
+  },
+  "dependencies": {
+    "expo": "~57.0.34",
+    "expo-constants": "~57.0.25",
+    "expo-linking": "~57.0.14",
+    "expo-router": "~57.0.32",
+    "expo-status-bar": "~57.0.1",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "react-native-safe-area-context": "~5.7.0",
+    "react-native-screens": "~4.26.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.2",
+    "eslint": "^9.0.0",
+    "eslint-config-expo": "~57.0.2",
+    "typescript": "~6.0.3"
+  }
+}

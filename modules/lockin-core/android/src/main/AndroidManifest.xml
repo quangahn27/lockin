@@ -1,0 +1,27 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:tools="http://schemas.android.com/tools">
+
+  <!--
+    Quyền của LockIn (DESIGN 9.1). File này được Gradle tự gộp vào manifest của app khi build,
+    nên KHÔNG cần sửa tay thư mục android/.
+  -->
+
+  <!--
+    Đọc Nhật ký Android (thời gian dùng từng app). Đây là quyền đặc biệt: khai báo ở đây chỉ để
+    Android liệt kê LockIn trong trang "Truy cập dữ liệu sử dụng", người dùng vẫn phải tự bật.
+    tools:ignore: tắt cảnh báo "quyền này chỉ dành cho app hệ thống", vì Android vẫn cho app
+    thường xin quyền này qua trang Cài đặt.
+  -->
+  <uses-permission
+    android:name="android.permission.PACKAGE_USAGE_STATS"
+    tools:ignore="ProtectedPermissions" />
+
+  <!--
+    Từ Android 11, app không tự thấy các app khác đã cài. Quyền này cho LockIn thấy hết
+    để người dùng chọn app học / app bị giới hạn. Play Store hạn chế quyền này, nhưng LockIn
+    không lên Play Store nên không ảnh hưởng.
+  -->
+  <uses-permission
+    android:name="android.permission.QUERY_ALL_PACKAGES"
+    tools:ignore="QueryAllPackagesPermission" />
+</manifest>

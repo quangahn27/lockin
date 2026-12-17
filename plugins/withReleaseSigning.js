@@ -1,62 +1,51 @@
-// Config plugin: ký bản release theo CÁCH QUEN THUỘC của React Native
-// (giống hướng dẫn trên StackOverflow và reactnative.dev; DESIGN.md quyết định #24).
+// Config plugin: ký bản release GIỐNG HỆT câu trả lời StackOverflow quen thuộc
+// (https://stackoverflow.com/a/46170797; DESIGN.md quyết định #24):
 //
-// Cách quen thuộc gồm 4 bước:
-//   1. Keystore đặt ở android/app/lockin-release.keystore
+//   1. Keystore đặt ở android/app/my-release-key.keystore
 //   2. Mật khẩu + alias để trong ~/.gradle/gradle.properties (nằm ngoài repo):
-//        LOCKIN_RELEASE_STORE_FILE=lockin-release.keystore
-//        LOCKIN_RELEASE_KEY_ALIAS=lockin
-//        LOCKIN_RELEASE_STORE_PASSWORD=...
-//        LOCKIN_RELEASE_KEY_PASSWORD=...
-//      (Hướng dẫn gốc dùng tên MYAPP_RELEASE_*; "MYAPP" là chỗ để điền tên app.
-//       Dùng LOCKIN_ để không đụng biến của dự án khác trong cùng file gradle.properties.)
-//   3. android/app/build.gradle có khối signingConfigs.release đọc 4 biến trên
-//   4. Build: cd android && ./gradlew assembleRelease   (hoặc `yarn build:apk`, chỉ build cho chip arm64)
+//        MYAPP_RELEASE_STORE_FILE=my-release-key.keystore
+//        MYAPP_RELEASE_KEY_ALIAS=lockin            ← alias THẬT của keystore
+//        MYAPP_RELEASE_STORE_PASSWORD=...
+//        MYAPP_RELEASE_KEY_PASSWORD=...
+//   3. android/app/build.gradle có khối signingConfigs.release y hệt mẫu
+//   4. Build: cd android && ./gradlew assembleRelease
+//      (`yarn build:apk` là cùng lệnh đó, chỉ build cho chip arm64 nên APK nhỏ hơn)
+//      → android/app/build/outputs/apk/release/app-release.apk
 //
 // Vì sao vẫn cần plugin này? Dự án dùng Expo: `yarn native:prebuild` (expo prebuild --clean)
 // XÓA SẠCH thư mục android/ rồi sinh lại từ app.json. Nếu không có plugin, sau mỗi lần prebuild:
 //   - khối signingConfigs trong build.gradle bị mất;
 //   - file keystore trong android/app bị XÓA.
 // Plugin tự làm lại 2 việc đó:
-//   a. chèn khối signingConfigs.release vào android/app/build.gradle;
-//   b. chép keystore từ BẢN SAO LƯU GỐC ~/.lockin-keystore/lockin-release.keystore vào android/app/.
+//   a. chèn khối signingConfigs.release (bước 3) vào android/app/build.gradle;
+//   b. chép keystore từ BẢN SAO LƯU GỐC ~/.lockin-keystore/lockin-release.keystore
+//      thành android/app/my-release-key.keystore (bước 1).
 //
-// Thiếu keystore hoặc thiếu biến trong gradle.properties: bản debug (`yarn android`) vẫn build
-// bình thường, còn bản release BÁO LỖI (không ký bằng khóa debug, không tạo APK chưa ký).
+// Lưu ý: thiếu 4 biến ở bước 2 thì Gradle KHÔNG báo lỗi mà tạo app-release-unsigned.apk
+// (không cài được). Gặp file tên "unsigned" nghĩa là thiếu biến trong ~/.gradle/gradle.properties.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { withAppBuildGradle, withDangerousMod } = require('expo/config-plugins');
 
-const MARKER = '// [LockIn] release signing';
-const KEYSTORE_NAME = 'lockin-release.keystore';
-const KEYSTORE_BACKUP = path.join(os.homedir(), '.lockin-keystore', KEYSTORE_NAME);
+const KEYSTORE_NAME = 'my-release-key.keystore';
+const KEYSTORE_BACKUP = path.join(os.homedir(), '.lockin-keystore', 'lockin-release.keystore');
 
+// Khối ký, y hệt mẫu trên StackOverflow.
 const RELEASE_SIGNING_CONFIG = `signingConfigs {
-        ${MARKER}: các biến LOCKIN_RELEASE_* nằm trong ~/.gradle/gradle.properties
         release {
-            if (project.hasProperty('LOCKIN_RELEASE_STORE_FILE')) {
-                storeFile file(LOCKIN_RELEASE_STORE_FILE)
-                storePassword LOCKIN_RELEASE_STORE_PASSWORD
-                keyAlias LOCKIN_RELEASE_KEY_ALIAS
-                keyPassword LOCKIN_RELEASE_KEY_PASSWORD
+            if (project.hasProperty('MYAPP_RELEASE_STORE_FILE')) {
+                storeFile file(MYAPP_RELEASE_STORE_FILE)
+                storePassword MYAPP_RELEASE_STORE_PASSWORD
+                keyAlias MYAPP_RELEASE_KEY_ALIAS
+                keyPassword MYAPP_RELEASE_KEY_PASSWORD
             }
         }`;
 
-// Thiếu biến ký thì Gradle KHÔNG báo lỗi mà lặng lẽ tạo app-release-unsigned.apk (không cài được).
-// Đoạn này dừng build release ngay từ đầu, kèm lời giải thích. Bản debug không bị ảnh hưởng.
-const MISSING_GUARD = `// [LockIn] Thiếu biến ký thì DỪNG build release (không tạo APK chưa ký).
-gradle.taskGraph.whenReady { graph ->
-    if (graph.hasTask(':app:packageRelease') && !project.hasProperty('LOCKIN_RELEASE_STORE_FILE')) {
-        throw new GradleException("[LockIn] Thiếu các biến LOCKIN_RELEASE_* trong ~/.gradle/gradle.properties, không ký được APK release. Xem plugins/withReleaseSigning.js")
-    }
-}
-
-`;
-
 function applySigning(contents) {
-  if (contents.includes(MARKER)) return contents; // đã chèn rồi, không chèn lần hai
+  // Đã chèn rồi thì không chèn lần hai.
+  if (contents.includes("project.hasProperty('MYAPP_RELEASE_STORE_FILE')")) return contents;
 
   let out = contents;
 
@@ -68,17 +57,11 @@ function applySigning(contents) {
   }
   out = out.replace(releaseTypeRegex, '$1signingConfig signingConfigs.release');
 
-  // 2. Thêm khối signingConfigs.release (đứng trước khối debug có sẵn).
+  // 2. Thêm khối signingConfigs.release (đứng trước khối debug có sẵn của Expo).
   if (!out.includes('signingConfigs {')) {
     throw new Error('[withReleaseSigning] Không tìm thấy khối signingConfigs trong app/build.gradle');
   }
   out = out.replace('signingConfigs {', RELEASE_SIGNING_CONFIG);
-
-  // 3. Chặn build release khi thiếu biến ký (đặt ngay trước khối android { }).
-  if (!/^android \{/m.test(out)) {
-    throw new Error('[withReleaseSigning] Không tìm thấy khối "android {" trong app/build.gradle');
-  }
-  out = out.replace(/^android \{/m, `${MISSING_GUARD}android {`);
 
   return out;
 }
@@ -104,7 +87,7 @@ function withReleaseKeystore(config) {
       if (!fs.existsSync(KEYSTORE_BACKUP)) {
         console.warn(
           `[withReleaseSigning] Không thấy bản sao lưu ${KEYSTORE_BACKUP}. ` +
-            'Bản debug vẫn build được, nhưng bản release sẽ báo lỗi cho tới khi có keystore ở android/app/.',
+            `Bản debug vẫn build được; muốn build release thì đặt keystore vào android/app/${KEYSTORE_NAME}.`,
         );
         return cfg;
       }

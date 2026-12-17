@@ -26,6 +26,7 @@ const TYPE_COLOR: Record<string, string> = {
   REMINDER_SENT: '#FFD54F',
   REMINDER_SKIPPED: '#9E9E9E',
   EMERGENCY: '#F06292',
+  IMPORT: '#80CBC4',
 };
 
 export default function GatekeeperLogScreen() {

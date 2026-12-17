@@ -195,6 +195,26 @@ internal class LockinDatabase private constructor(context: Context) :
     writableDatabase.delete("emergency_unlock", "until_ms <= ?", arrayOf(nowMs.toString()))
   }
 
+  // ===================== Nhập bản sao lưu =====================
+
+  /**
+   * Nhập bản sao lưu: XÓA rồi ghi lại toàn bộ quy tắc, cài đặt và Sổ ngày, trong MỘT giao dịch
+   * (lỗi giữa chừng thì Sổ giữ nguyên như cũ, không bị "nửa cũ nửa mới").
+   * Phiên mở khẩn cấp đang có cũng bị xóa (chỉ có giá trị vài phút, không nằm trong file sao lưu).
+   * Nhật ký gác cổng GIỮ NGUYÊN: đó là nhật ký của máy này, không phải dữ liệu học (DESIGN 5.10).
+   * Đây là chỗ DUY NHẤT được ghi đè dòng đã chốt, vì người dùng chủ động chọn thay toàn bộ dữ liệu.
+   */
+  fun replaceAll(rules: List<AppRule>, settings: Map<String, String>, days: List<DayRow>, nowMs: Long) = inTransaction {
+    val w = writableDatabase
+    w.delete("app_rule", null, null)
+    w.delete("setting", null, null)
+    w.delete("day_log", null, null)
+    w.delete("emergency_unlock", null, null)
+    replaceRules(rules, nowMs)
+    putSettings(settings)
+    for (row in days) w.insertOrThrow("day_log", null, row.toValues())
+  }
+
   // ===================== Nhật ký gác cổng (gatekeeper_log) =====================
 
   /** Ghi một dòng nhật ký (DESIGN 5.10), rồi xóa bớt để chỉ giữ 500 dòng mới nhất. */

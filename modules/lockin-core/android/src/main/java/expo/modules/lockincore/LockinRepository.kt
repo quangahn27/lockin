@@ -231,9 +231,14 @@ internal class LockinRepository private constructor(context: Context) {
   /** App học chính, để màn khóa và thông báo nhắc học mở (null nếu chưa có app học nào). */
   fun studyPackage(): String? = synchronized(LOCK) { studyPackageLocked(readSettings()) }
 
-  /** App học chính (DESIGN 5.6): app đã chọn trong Cài đặt, nếu chưa chọn thì app bắt buộc đầu tiên. */
-  private fun studyPackageLocked(settings: AppSettings): String? =
-    settings.primaryStudyApp ?: db.rules().firstOrNull { it.type == AppRule.MANDATORY }?.packageName
+  /**
+   * App học chính (DESIGN 5.6): app đã chọn trong Cài đặt, nếu chưa chọn thì app bắt buộc đầu tiên.
+   * App đã chọn mà sau đó bị đổi về "Bình thường" (không còn là app học) thì cũng dùng app bắt buộc đầu tiên.
+   */
+  private fun studyPackageLocked(settings: AppSettings): String? {
+    val mandatory = db.rules().filter { it.type == AppRule.MANDATORY }.map { it.packageName }
+    return settings.primaryStudyApp?.takeIf { it in mandatory } ?: mandatory.firstOrNull()
+  }
 
   /** Ghi một dòng vào nhật ký gác cổng (DESIGN 5.10). */
   fun log(type: String, packageName: String?, detail: String?, atMs: Long = System.currentTimeMillis()) =
@@ -345,6 +350,14 @@ internal class LockinRepository private constructor(context: Context) {
 
   /** Thay toàn bộ danh sách quy tắc. App không có trong danh sách sẽ trở về "Bình thường". */
   fun saveRules(rules: List<AppRule>, nowMs: Long = System.currentTimeMillis()) = synchronized(LOCK) {
+    checkRules(rules)
+    // Chốt sổ hôm qua bằng danh sách app học CŨ trước khi đổi danh sách.
+    prepareLocked(nowMs, readSettings())
+    db.replaceRules(rules, nowMs)
+  }
+
+  /** Kiểm tra danh sách quy tắc (dùng chung cho "Lưu quy tắc" và "Nhập bản sao lưu"). Sai là báo lỗi. */
+  private fun checkRules(rules: List<AppRule>) {
     val protectedPackages = system.get().protectedPackages
     for (r in rules) {
       require(r.packageName.isNotBlank()) { "Thiếu package name" }
@@ -356,9 +369,128 @@ internal class LockinRepository private constructor(context: Context) {
       }
     }
     require(rules.map { it.packageName }.toSet().size == rules.size) { "Một app chỉ được có một quy tắc" }
-    // Chốt sổ hôm qua bằng danh sách app học CŨ trước khi đổi danh sách.
-    prepareLocked(nowMs, readSettings())
-    db.replaceRules(rules, nowMs)
+  }
+
+  // ===================== Sao lưu (DESIGN 7: exportData / importData) =====================
+
+  /**
+   * Xuất toàn bộ dữ liệu học ra chữ JSON: cài đặt, quy tắc app, Sổ ngày. Chốt sổ trước để số liệu
+   * hôm nay là mới nhất. KHÔNG có nhật ký gác cổng (DESIGN 5.10) và phiên mở khẩn cấp (chỉ vài phút).
+   */
+  fun exportJson(nowMs: Long = System.currentTimeMillis()): String = synchronized(LOCK) {
+    val settings = readSettings()
+    prepareLocked(nowMs, settings)
+    val s = settings
+    val json = JSONObject()
+      .put("format", BackupPolicy.FORMAT)
+      .put("schemaVersion", LockinDatabase.VERSION)
+      .put("exportedAt", nowMs)
+      .put(
+        "settings",
+        JSONObject()
+          .put("baseTargetMin", s.baseTargetMin)
+          .put("debtMode", s.debtMode)
+          .put("reminderTimes", JSONArray(s.reminderTimes))
+          .put("emergencyPerDay", s.emergencyPerDay)
+          .put("emergencyMinutes", s.emergencyMinutes)
+          .put("commitmentText", s.commitmentText)
+          .put("primaryStudyApp", s.primaryStudyApp ?: JSONObject.NULL),
+      )
+      .put(
+        "appRules",
+        JSONArray(
+          db.rules().map { r ->
+            JSONObject()
+              .put("packageName", r.packageName)
+              .put("label", r.label)
+              .put("type", r.type)
+              .put("lockUntilKpi", r.lockUntilKpi)
+              .put("dailyLimitMin", r.dailyLimitMin ?: JSONObject.NULL)
+          },
+        ),
+      )
+      .put(
+        "dayLogs",
+        JSONArray(
+          db.days("0000-01-01", "9999-12-31").map { d ->
+            JSONObject()
+              .put("date", d.date)
+              .put("baseMin", d.baseMin)
+              .put("targetMin", d.targetMin)
+              .put("studiedSec", d.studiedSec)
+              .put("emergencyUsed", d.emergencyUsed)
+              .put("closed", d.closed)
+          },
+        ),
+      )
+    json.toString(2)
+  }
+
+  /**
+   * Nhập bản sao lưu [text]: thay TOÀN BỘ quy tắc, cài đặt và Sổ ngày. Kiểm tra hết TRƯỚC khi ghi
+   * (BackupPolicy, checkRules, encodePatch): sai một chỗ là báo lỗi, Sổ giữ nguyên.
+   * Sau khi nhập, lần chốt sổ kế tiếp sẽ tự chốt bù các ngày từ lúc xuất file tới hôm nay (DESIGN 5.4).
+   */
+  fun importJson(text: String, nowMs: Long = System.currentTimeMillis()) = synchronized(LOCK) {
+    val (rules, settings, days) = try {
+      parseBackup(text)
+    } catch (e: org.json.JSONException) {
+      // Thiếu mục hoặc sai kiểu (ví dụ "studiedSec" là chữ): báo lỗi dễ hiểu thay vì lỗi tiếng Anh.
+      throw IllegalArgumentException("File sao lưu bị hỏng hoặc thiếu mục (${e.message})")
+    }
+    db.replaceAll(rules, settings, days, nowMs)
+    eventsCache = null
+    db.log("IMPORT", null, "Nhập bản sao lưu: ${days.size} ngày, ${rules.size} quy tắc app", nowMs)
+  }
+
+  /** Đọc và kiểm tra file sao lưu. Trả về (quy tắc, cài đặt dạng lưu trong Sổ, Sổ ngày). */
+  private fun parseBackup(text: String): Triple<List<AppRule>, Map<String, String>, List<DayRow>> {
+    val root = JSONObject(text)
+    require(root.optString("format") == BackupPolicy.FORMAT) { "Đây không phải file sao lưu của LockIn" }
+    BackupPolicy.checkSchema(root.optInt("schemaVersion", 0), LockinDatabase.VERSION)
+
+    // Cài đặt: đọc thành dạng TypeScript rồi đi qua đúng bộ kiểm tra của "Lưu cài đặt".
+    val settingsJson = root.optJSONObject("settings") ?: throw IllegalArgumentException("File thiếu phần cài đặt")
+    val patch = HashMap<String, Any?>()
+    for (key in settingsJson.keys()) patch[key] = plain(settingsJson.get(key))
+    val settings = encodePatch(patch)
+
+    val rulesJson = root.optJSONArray("appRules") ?: throw IllegalArgumentException("File thiếu danh sách quy tắc app")
+    val rules = List(rulesJson.length()) { i ->
+      val o = rulesJson.getJSONObject(i)
+      AppRule(
+        packageName = o.getString("packageName"),
+        label = o.optString("label", o.getString("packageName")),
+        type = o.getString("type"),
+        lockUntilKpi = o.optBoolean("lockUntilKpi", true),
+        dailyLimitMin = if (o.isNull("dailyLimitMin")) null else o.getInt("dailyLimitMin"),
+      )
+    }
+    checkRules(rules)
+
+    val daysJson = root.optJSONArray("dayLogs") ?: throw IllegalArgumentException("File thiếu Sổ ngày")
+    val days = BackupPolicy.checkDays(
+      List(daysJson.length()) { i ->
+        val o = daysJson.getJSONObject(i)
+        DayRow(
+          date = o.getString("date"),
+          baseMin = o.getInt("baseMin"),
+          targetMin = o.getInt("targetMin"),
+          studiedSec = o.getLong("studiedSec"),
+          emergencyUsed = o.optInt("emergencyUsed", 0),
+          closed = o.getBoolean("closed"),
+        )
+      },
+    )
+
+    return Triple(rules, settings, days)
+  }
+
+  /** Đổi giá trị đọc từ JSON sang dạng Kotlin thường (mảng → List, null của JSON → null). */
+  private fun plain(v: Any?): Any? = when (v) {
+    JSONObject.NULL -> null
+    is JSONArray -> List(v.length()) { plain(v.get(it)) }
+    else -> v
   }
 
   // ===================== Hàm phụ =====================

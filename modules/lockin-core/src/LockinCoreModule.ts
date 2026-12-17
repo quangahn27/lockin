@@ -54,6 +54,14 @@ declare class LockinCoreModule extends NativeModule<{}> {
   /** Dòng mới nhất trước, tối đa `limit` dòng (mặc định 500). */
   getGatekeeperLog(limit?: number): Promise<GatekeeperLogEntry[]>;
   clearGatekeeperLog(): Promise<void>;
+
+  // Sao lưu
+  /** Toàn bộ dữ liệu học (cài đặt, quy tắc app, Sổ ngày) dạng chữ JSON, có schemaVersion. */
+  exportData(): Promise<string>;
+  /** Xuất rồi lưu thành file trong Download/LockIn. Trả về đường dẫn, ví dụ "Download/LockIn/lockin-backup-....json". */
+  saveBackupToDownloads(fileName: string): Promise<string>;
+  /** Kiểm tra rồi thay TOÀN BỘ dữ liệu bằng bản sao lưu. Sai một chỗ là báo lỗi, dữ liệu giữ nguyên. */
+  importData(json: string): Promise<void>;
 }
 
 export default requireNativeModule<LockinCoreModule>('LockinCore');

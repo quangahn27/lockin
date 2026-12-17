@@ -1,0 +1,297 @@
+import { router } from 'expo-router';
+import { useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+
+import { Button, Card, Hint, Screen, Segment, ui } from '../../components/ui';
+import { errorText, formatDateTime, normalizeTime } from '../../lib/format';
+import { LockinCore } from '../../lib/native';
+import { allGranted, openPermission, PERMISSIONS } from '../../lib/permissions';
+import { useLockin } from '../../lib/store';
+import { COLORS } from '../../lib/theme';
+import { useBackup } from '../../lib/useBackup';
+
+// TAB 4 – CÀI ĐẶT (DESIGN 8): quyền, giờ nhắc, trả nợ, app học chính, mở khẩn cấp, sao lưu, nhật ký gác cổng.
+export default function SettingsScreen() {
+  const { settings, accent } = useLockin();
+  const build = useMemo(() => LockinCore.getBuildInfo(), []);
+
+  return (
+    <Screen tabs title="Cài đặt">
+      <PermissionCard />
+      {settings ? (
+        <>
+          <ReminderCard />
+          <GoalCard />
+          <StudyAppCard />
+          <EmergencyCard key={settings.commitmentText} />
+        </>
+      ) : (
+        <Text style={ui.muted}>Đang đọc cài đặt…</Text>
+      )}
+      <BackupCard />
+      <Card>
+        <LinkRow text="Nhật ký gác cổng" onPress={() => router.push('/gatekeeper-log')} />
+      </Card>
+      <Text style={[styles.footer, { color: accent }]}>LockIn</Text>
+      <Text style={styles.footerSmall}>
+        Bản {build.versionName} ({build.versionCode})
+      </Text>
+    </Screen>
+  );
+}
+
+// ===================== Quyền (DESIGN 9) =====================
+
+function PermissionCard() {
+  const { perm } = useLockin();
+  if (!perm) return null;
+  const ok = allGranted(perm);
+  return (
+    <Card title="Quyền" accent={ok ? undefined : COLORS.red}>
+      {PERMISSIONS.map((p) => {
+        const on = perm[p.key];
+        return (
+          <View key={p.key} style={styles.permRow} accessible={false}>
+            <View style={ui.flex}>
+              <Text style={ui.label}>{p.name}</Text>
+              <Hint color={on ? COLORS.green : p.critical ? COLORS.red : COLORS.orange}>
+                {on ? 'Đang bật ✓' : `Chưa bật. ${p.why}`}
+              </Hint>
+            </View>
+            {!on && (
+              <Button text="Mở cài đặt" kind="dark" small onPress={() => openPermission(p.key)} accessibilityLabel={`Mở cài đặt ${p.name}`} />
+            )}
+          </View>
+        );
+      })}
+      <LinkRow text="Hướng dẫn cấp quyền từng bước" onPress={() => router.push('/onboarding')} />
+    </Card>
+  );
+}
+
+// ===================== Nhắc nhở học (DESIGN 5.8) =====================
+
+function ReminderCard() {
+  const { settings, gate, saveSettings, accent, showToast } = useLockin();
+  const [draft, setDraft] = useState('');
+  const times = settings?.reminderTimes ?? [];
+  const time = normalizeTime(draft);
+  const canAdd = time !== null && !times.includes(time);
+
+  const sendTest = () =>
+    LockinCore.sendTestNotification()
+      .then((ok) => showToast(ok ? 'Đã gửi thông báo thử ✓' : 'Thông báo của LockIn đang bị tắt', ok ? 'ok' : 'error'))
+      .catch((e) => showToast(errorText(e), 'error'));
+
+  return (
+    <Card title="Nhắc nhở học">
+      <Hint>Tới giờ mà chưa học đủ thì LockIn gửi thông báo. Đã đủ thì không nhắc. Chạm vào giờ để xóa.</Hint>
+      <View style={styles.chips}>
+        {times.length === 0 && <Text style={ui.muted}>Chưa có giờ nhắc nào.</Text>}
+        {times.map((t) => (
+          <Pressable
+            key={t}
+            style={styles.chip}
+            onPress={() => saveSettings({ reminderTimes: times.filter((x) => x !== t) }, `Đã xóa giờ nhắc ${t} ✓`)}
+            accessibilityRole="button"
+            accessibilityLabel={`Xóa giờ nhắc ${t}`}
+          >
+            <Text style={styles.chipText}>{t} ✕</Text>
+          </Pressable>
+        ))}
+      </View>
+      <View style={ui.row}>
+        <TextInput
+          style={[ui.input, ui.flex]}
+          value={draft}
+          onChangeText={setDraft}
+          placeholder="Giờ mới, ví dụ 20:00"
+          placeholderTextColor={COLORS.dim}
+          keyboardType="numbers-and-punctuation"
+          maxLength={5}
+          accessibilityLabel="Giờ nhắc mới"
+        />
+        <Button
+          text="Thêm"
+          small
+          color={accent}
+          disabled={!canAdd}
+          onPress={async () => {
+            if (time && (await saveSettings({ reminderTimes: [...times, time] }, `Đã thêm giờ nhắc ${time} ✓`))) setDraft('');
+          }}
+        />
+      </View>
+      {draft.trim() !== '' && time === null && <Hint color={COLORS.red}>Nhập giờ dạng HH:MM, ví dụ 21:30.</Hint>}
+      <Text style={[ui.label, ui.gapTop]}>
+        Lần nhắc kế tiếp: {gate?.nextReminderAt ? formatDateTime(gate.nextReminderAt) : 'không có'}
+      </Text>
+      <View style={[ui.row, ui.gapTop]}>
+        <Button text="Gửi thông báo thử" kind="dark" small onPress={sendTest} style={ui.flex} />
+        <Button text="Chuông / rung" kind="dark" small onPress={() => LockinCore.openSettings('channel')} style={ui.flex} />
+      </View>
+    </Card>
+  );
+}
+
+// ===================== Mục tiêu và nợ (DESIGN 5.3) =====================
+
+function GoalCard() {
+  const { settings, saveSettings, accent } = useLockin();
+  if (!settings) return null;
+  return (
+    <Card title="Mục tiêu và nợ">
+      <View style={styles.switchRow}>
+        <View style={ui.flex}>
+          <Text style={ui.label}>Chế độ trả nợ</Text>
+          <Hint>Học thiếu hôm nay thì cộng vào mục tiêu ngày mai (cộng dồn). Bật/tắt có hiệu lực từ ngày mai.</Hint>
+        </View>
+        <Switch
+          value={settings.debtMode}
+          onValueChange={(v) => {
+            saveSettings({ debtMode: v }, `Đã lưu ✓ Trả nợ: ${v ? 'BẬT' : 'TẮT'} (từ ngày mai)`);
+          }}
+          trackColor={{ true: accent, false: '#333' }}
+          thumbColor="#FFFFFF"
+          accessibilityLabel="Chế độ trả nợ"
+        />
+      </View>
+      <Hint>
+        Mục tiêu gốc hiện tại: {settings.baseTargetMin} phút/ngày (đổi ở tab Quy tắc).
+      </Hint>
+    </Card>
+  );
+}
+
+// ===================== App học chính (DESIGN 5.6) =====================
+
+function StudyAppCard() {
+  const { rules, settings, studyApp, saveSettings, accent } = useLockin();
+  const mandatory = rules.filter((r) => r.type === 'MANDATORY');
+  const chosen = mandatory.some((r) => r.packageName === settings?.primaryStudyApp) ? settings?.primaryStudyApp : null;
+  const options = [{ pkg: null as string | null, text: 'Tự động (app học đầu tiên)' }, ...mandatory.map((r) => ({ pkg: r.packageName, text: r.label }))];
+
+  return (
+    <Card title="App học chính">
+      <Hint>Mở bằng nút “Mở app học” ở tab Hôm nay, trên màn khóa và trong thông báo nhắc.</Hint>
+      {mandatory.length === 0 ? (
+        <Text style={[ui.muted, ui.gapTop]}>Chưa có app học. Chọn app “Bắt buộc” ở tab Quy tắc.</Text>
+      ) : (
+        options.map((o) => {
+          const on = o.pkg === chosen;
+          return (
+            <Pressable
+              key={o.pkg ?? 'auto'}
+              style={styles.radioRow}
+              onPress={() => !on && saveSettings({ primaryStudyApp: o.pkg }, `Đã lưu ✓ App học chính: ${o.text}`)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: on }}
+              accessibilityLabel={o.text}
+            >
+              <View style={[styles.radio, on && { borderColor: accent }]}>{on && <View style={[styles.radioDot, { backgroundColor: accent }]} />}</View>
+              <Text style={ui.label}>{o.text}</Text>
+            </Pressable>
+          );
+        })
+      )}
+      {studyApp && <Hint>Đang dùng: {studyApp.label}</Hint>}
+    </Card>
+  );
+}
+
+// ===================== Mở khẩn cấp (DESIGN 5.7) =====================
+
+function EmergencyCard() {
+  const { settings, today, saveSettings, accent } = useLockin();
+  const saved = settings?.commitmentText ?? '';
+  // Lưu xong, thẻ được dựng lại (key ở trên) nên ô nhập hiện đúng câu đã lưu.
+  const [draft, setDraft] = useState(saved);
+  if (!settings) return null;
+  const valid = draft.trim() !== '';
+  const dirty = valid && draft.trim() !== saved;
+
+  return (
+    <Card title="Mở khẩn cấp">
+      <Hint>
+        Trên màn khóa có nút mở app đang bị chặn trong {settings.emergencyMinutes} phút. Muốn mở phải gõ lại đúng câu cam kết.
+      </Hint>
+      <Text style={[ui.label, ui.gapTop]}>Số lượt mỗi ngày</Text>
+      <Segment
+        options={[0, 1, 2].map((n) => ({ value: n, text: n === 0 ? 'Tắt' : `${n} lượt` }))}
+        value={settings.emergencyPerDay}
+        onChange={(n) => saveSettings({ emergencyPerDay: n }, `Đã lưu ✓ Mở khẩn cấp: ${n === 0 ? 'tắt' : `${n} lượt/ngày`}`)}
+        color={accent}
+        label="Số lượt mở khẩn cấp mỗi ngày"
+      />
+      {today && (
+        <Hint>
+          Hôm nay đã dùng {today.emergencyUsed} lượt, còn {today.emergencyLeft} lượt.
+        </Hint>
+      )}
+      <Text style={[ui.label, ui.gapTop]}>Câu cam kết</Text>
+      <View style={ui.row}>
+        <TextInput
+          style={[ui.input, ui.flex]}
+          value={draft}
+          onChangeText={setDraft}
+          multiline
+          autoCorrect={false}
+          accessibilityLabel="Câu cam kết"
+        />
+        <Button
+          text="Lưu"
+          small
+          color={accent}
+          disabled={!dirty}
+          onPress={() => saveSettings({ commitmentText: draft.trim() }, 'Đã lưu ✓ Câu cam kết')}
+          accessibilityLabel="Lưu câu cam kết"
+        />
+      </View>
+      <Hint color={!valid ? COLORS.red : dirty ? COLORS.orange : undefined}>
+        {!valid ? 'Câu cam kết không được để trống.' : dirty ? 'Chưa lưu.' : 'Đã lưu ✓'}
+      </Hint>
+    </Card>
+  );
+}
+
+// ===================== Sao lưu (DESIGN 7, Phase 7) =====================
+
+function BackupCard() {
+  const { accent } = useLockin();
+  const { busy, save, share, importFromFile } = useBackup();
+  return (
+    <Card title="Sao lưu dữ liệu">
+      <Hint>
+        Gỡ app là mất hết dữ liệu. Hãy xuất file sao lưu (Sổ ngày, quy tắc app, cài đặt) trước khi gỡ hoặc đổi máy.
+      </Hint>
+      <Button text="Lưu vào thư mục Download" color={accent} onPress={save} disabled={busy} style={ui.gapTop} />
+      <Hint>File nằm ở My Files → Download → LockIn, gỡ app vẫn còn.</Hint>
+      <Button text="Chia sẻ file sao lưu (Drive, Quick Share…)" kind="dark" onPress={share} disabled={busy} style={styles.gap8} />
+      <Button text="Nhập từ file sao lưu…" kind="danger" onPress={importFromFile} disabled={busy} style={styles.gap8} />
+      <Hint>Nhập sẽ THAY TOÀN BỘ dữ liệu hiện tại. Nhật ký gác cổng không nằm trong file sao lưu.</Hint>
+    </Card>
+  );
+}
+
+function LinkRow(props: { text: string; onPress: () => void }) {
+  return (
+    <Pressable style={styles.linkRow} onPress={props.onPress} accessibilityRole="button" accessibilityLabel={props.text}>
+      <Text style={ui.label}>{props.text}</Text>
+      <Text style={ui.muted}>›</Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  permRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 10 },
+  chip: { backgroundColor: COLORS.cardHigh, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 8 },
+  chipText: { color: COLORS.text, fontSize: 15, fontWeight: '600' },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  radioRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
+  radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: COLORS.dim, alignItems: 'center', justifyContent: 'center' },
+  radioDot: { width: 10, height: 10, borderRadius: 5 },
+  gap8: { marginTop: 8 },
+  linkRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10 },
+  footer: { textAlign: 'center', fontSize: 18, fontWeight: '800', marginTop: 10 },
+  footerSmall: { textAlign: 'center', color: COLORS.dim, fontSize: 12, marginTop: 2 },
+});

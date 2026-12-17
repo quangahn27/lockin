@@ -5,6 +5,7 @@ export type {
   AppType,
   BuildInfo,
   DayLog,
+  EmergencyGrant,
   GatekeeperLogEntry,
   GatekeeperStatus,
   InstalledApp,

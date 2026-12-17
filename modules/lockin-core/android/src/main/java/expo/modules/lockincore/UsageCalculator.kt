@@ -173,4 +173,25 @@ object UsageCalculator {
   }
 
   private fun totalLength(intervals: List<Interval>): Long = intervals.sumOf { it.endMs - it.startMs }
+
+  /**
+   * App đang ở trên màn hình theo Nhật ký Android (gác cổng dùng, DESIGN 5.5).
+   *
+   * Cách tính: app được mở lên (RESUMED) GẦN NHẤT, bỏ qua các [overlays] (lớp phủ như hộp thoại xin
+   * quyền, bảng chia sẻ, bàn phím). Lý do bỏ qua lớp phủ: khi YouTube hiện hộp thoại xin quyền, hộp
+   * thoại là thứ "được mở lên" sau cùng, nhưng bên dưới vẫn là YouTube và vẫn nhìn thấy YouTube.
+   * Tắt màn hình hoặc tắt máy thì coi như không còn app nào trên màn hình.
+   * Trả về null nếu không xác định được.
+   */
+  fun foregroundPackage(events: List<Event>, overlays: Set<String>): String? {
+    var current: String? = null
+    for (e in events.sortedBy { it.timeMs }) { // sortedBy giữ nguyên thứ tự các sự kiện cùng thời điểm
+      when (e.type) {
+        Type.RESUMED -> if (e.packageName != null && e.packageName !in overlays) current = e.packageName
+        Type.SCREEN_OFF, Type.SHUTDOWN, Type.STARTUP -> current = null
+        else -> Unit
+      }
+    }
+    return current
+  }
 }

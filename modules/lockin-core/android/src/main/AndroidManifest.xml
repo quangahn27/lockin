@@ -24,4 +24,87 @@
   <uses-permission
     android:name="android.permission.QUERY_ALL_PACKAGES"
     tools:ignore="QueryAllPackagesPermission" />
+
+  <!--
+    Báo thức nhắc học ĐÚNG GIỜ kể cả khi máy ngủ sâu (DESIGN 5.8). USE_EXACT_ALARM (Android 13+) được cấp
+    sẵn khi cài, người dùng không phải bật. Play Store hạn chế quyền này cho app đồng hồ/lịch, nhưng
+    LockIn không lên Play Store. Android 12 (API 31–32) chưa có quyền đó nên dùng SCHEDULE_EXACT_ALARM.
+  -->
+  <uses-permission
+    android:name="android.permission.USE_EXACT_ALARM"
+    tools:ignore="ExactAlarm" />
+  <uses-permission
+    android:name="android.permission.SCHEDULE_EXACT_ALARM"
+    android:maxSdkVersion="32" />
+
+  <!-- Gửi thông báo nhắc học. Từ Android 13, app phải hỏi người dùng một lần. -->
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+  <!-- Biết khi máy khởi động xong, để hẹn lại báo thức (Android xóa mọi báo thức khi tắt máy). -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+  <!--
+    Xin người dùng cho LockIn chạy nền không hạn chế (DESIGN 9.2 bước 6), để Samsung không "ru ngủ"
+    gác cổng và báo thức. Quyền này chỉ cho phép HIỆN hộp thoại hỏi, người dùng vẫn phải đồng ý.
+  -->
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+  <application>
+    <!--
+      GÁC CỔNG (DESIGN 5.5): dịch vụ Trợ năng. Chỉ hệ thống mới được kết nối tới dịch vụ này
+      (quyền BIND_ACCESSIBILITY_SERVICE), app khác không gọi vào được.
+      Cấu hình (nghe sự kiện gì, có đọc nội dung màn hình không) nằm ở res/xml/lockin_gatekeeper_config.xml.
+    -->
+    <service
+      android:name="expo.modules.lockincore.GatekeeperService"
+      android:label="@string/lockin_gatekeeper_label"
+      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+      </intent-filter>
+      <meta-data
+        android:name="android.accessibilityservice"
+        android:resource="@xml/lockin_gatekeeper_config" />
+    </service>
+
+    <!--
+      MÀN KHÓA (DESIGN 5.6).
+      - taskAffinity riêng: màn khóa mở trong "task" riêng, không kéo giao diện chính của LockIn lên theo.
+      - singleTask: chỉ có MỘT màn khóa; khóa thêm lần nữa thì cập nhật nội dung thay vì mở chồng.
+      - excludeFromRecents + noHistory: không hiện trong đa nhiệm, rời đi là tự đóng.
+    -->
+    <activity
+      android:name="expo.modules.lockincore.LockActivity"
+      android:exported="false"
+      android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+      android:taskAffinity="${applicationId}.lock"
+      android:launchMode="singleTask"
+      android:excludeFromRecents="true"
+      android:noHistory="true" />
+
+    <!--
+      ĐỒNG HỒ BÁO THỨC (DESIGN 5.8): nhận báo thức nhắc học. exported=false: chỉ chính LockIn
+      (qua AlarmManager) gửi được tới đây, app khác không giả báo thức được.
+    -->
+    <receiver
+      android:name="expo.modules.lockincore.ReminderReceiver"
+      android:exported="false" />
+
+    <!--
+      Hẹn lại báo thức khi khởi động máy, cập nhật LockIn, đổi giờ, đổi múi giờ.
+      exported=true vì các sự kiện này do HỆ THỐNG gửi tới; receiver chỉ làm đúng một việc vô hại
+      là hẹn lại báo thức, nên app khác có gửi bậy cũng không sao.
+    -->
+    <receiver
+      android:name="expo.modules.lockincore.BootReceiver"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+      </intent-filter>
+    </receiver>
+  </application>
 </manifest>

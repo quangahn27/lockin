@@ -18,9 +18,33 @@ internal class LockinRepository private constructor(context: Context) {
 
   private val db = LockinDatabase.get(context)
   private val usage = UsageReader(context)
+  private val system = SystemPackages.get(context)
 
   /** Dòng hôm nay + số lần mở khẩn cấp còn lại (tính ra, không lưu). */
   data class TodayView(val row: DayRow, val emergencyLeft: Int)
+
+  /**
+   * Kết quả kiểm tra của gác cổng cho một app: quyết định của LockDecider, kèm dữ liệu đã dùng để
+   * quyết định (để ghi nhật ký và hiện lên màn khóa).
+   */
+  data class GateCheck(
+    val packageName: String,
+    val rule: AppRule?,
+    val input: LockDecider.Input,
+    val decision: LockDecider.Decision,
+    /** Dòng Sổ đã dùng để lấy mục tiêu ngày (có cả phần nợ). */
+    val row: DayRow,
+    /** App học chính, mở bằng nút "Mở app học ngay" trên màn khóa (null nếu chưa có app học). */
+    val studyPackage: String?,
+  )
+
+  /**
+   * Bộ nhớ đệm sự kiện của Nhật ký Android hôm nay (DESIGN 5.5: "giữ tạm khoảng 10 giây").
+   * Mỗi lần chuyển app, gác cổng cần biết số phút học và số phút đã dùng app; đọc nhật ký cả ngày
+   * mỗi lần như vậy thì tốn pin, nên đọc một lần rồi dùng lại trong 10 giây.
+   */
+  private data class EventsCache(val dayStartMs: Long, val fetchedAtMs: Long, val events: UsageReader.Events)
+  private var eventsCache: EventsCache? = null
 
   // ===================== Dữ liệu ngày =====================
 
@@ -42,31 +66,120 @@ internal class LockinRepository private constructor(context: Context) {
    *  1. Chốt sổ các ngày đã qua (DayLedger.rollover).
    *  2. Tính lại số giây đã học HÔM NAY rồi lưu vào dòng hôm nay, làm bộ nhớ đệm (DESIGN 5.4).
    * Trả về dòng mới nhất (bình thường chính là dòng hôm nay).
+   * [maxAgeMs]: được dùng lại sự kiện đã đọc cách đây tối đa bao lâu (0 = luôn đọc mới).
    */
-  private fun prepareLocked(nowMs: Long, settings: AppSettings): DayRow {
+  private fun prepareLocked(nowMs: Long, settings: AppSettings, maxAgeMs: Long = 0): DayRow =
+    refreshTodayLocked(rolloverLocked(nowMs, settings), nowMs, maxAgeMs)
+
+  /** Bước 1: chốt sổ các ngày đã qua. Trả về dòng mới nhất. */
+  private fun rolloverLocked(nowMs: Long, settings: AppSettings): DayRow {
     val tz = TimeZone.getDefault()
     val today = LocalDates.dateOf(nowMs, tz)
-    val measure = studiedMeasurer()
+    // "by lazy": chỉ chuẩn bị hàm đo khi thật sự có ngày cần chốt (hầu hết các lần là không có).
+    val measure by lazy { studiedMeasurer() }
 
-    // 1. Chốt sổ.
     val changes = DayLedger.rollover(db.latestDay(), today, settings.baseTargetMin, settings.debtMode) { date ->
       measure?.invoke(LocalDates.startMs(date, tz), LocalDates.endMs(date, tz))
     }
-    if (changes.isNotEmpty()) db.writeDays(changes, nowMs)
+    if (changes.isNotEmpty()) {
+      db.writeDays(changes, nowMs)
+      eventsCache = null // đã sang ngày mới, sự kiện đã nhớ là của ngày cũ
+    }
+    return db.latestDay() ?: error("Sổ trống ngay sau khi chốt sổ")
+  }
 
-    var row = db.latestDay() ?: error("Sổ trống ngay sau khi chốt sổ")
+  /**
+   * Bước 2: cập nhật số giây đã học của dòng hôm nay. Nếu đồng hồ máy bị lùi (dòng mới nhất là
+   * ngày "tương lai") thì giữ nguyên, không ghi số của ngày khác vào dòng này (DESIGN 5.4).
+   */
+  private fun refreshTodayLocked(row: DayRow, nowMs: Long, maxAgeMs: Long): DayRow {
+    val tz = TimeZone.getDefault()
+    val today = LocalDates.dateOf(nowMs, tz)
+    if (row.closed || row.date != today) return row
+    val events = todayEventsLocked(nowMs, maxAgeMs) ?: return row
+    if (!events.hasData) return row // Android không có sự kiện nào hôm nay: giữ số đã lưu
+    val sec = UsageCalculator.compute(events.list, db.mandatoryPackages(), LocalDates.startMs(today, tz), nowMs)
+      .totalMs / 1000
+    if (sec == row.studiedSec) return row
+    val updated = row.copy(studiedSec = sec)
+    db.updateOpenDay(updated)
+    return updated
+  }
 
-    // 2. Cập nhật số giây hôm nay. Nếu đồng hồ máy bị lùi (dòng mới nhất là ngày "tương lai")
-    //    thì giữ nguyên, không ghi số của ngày khác vào dòng này.
-    if (!row.closed && row.date == today && measure != null) {
-      val sec = measure(LocalDates.startMs(today, tz), nowMs)
-      if (sec != null && sec != row.studiedSec) {
-        row = row.copy(studiedSec = sec)
-        db.updateOpenDay(row)
+  /**
+   * Sự kiện của Nhật ký Android từ 00:00 hôm nay đến giờ. Dùng lại bản đã đọc nếu chưa quá [maxAgeMs].
+   * Trả về null nếu chưa có quyền Truy cập dữ liệu sử dụng hoặc Android không cho đọc.
+   */
+  private fun todayEventsLocked(nowMs: Long, maxAgeMs: Long): UsageReader.Events? {
+    if (!usage.hasUsageAccess()) return null
+    val dayStart = LocalDates.startOfDayMs(nowMs, TimeZone.getDefault())
+    eventsCache?.let { c ->
+      if (c.dayStartMs == dayStart && nowMs - c.fetchedAtMs in 0..maxAgeMs) return c.events
+    }
+    val events = usage.readEvents(dayStart, nowMs) ?: return null
+    eventsCache = EventsCache(dayStart, nowMs, events)
+    return events
+  }
+
+  // ===================== Gác cổng =====================
+
+  /**
+   * Gác cổng hỏi: app [packageName] vừa lên màn hình, khóa hay cho qua? (DESIGN 5.5 bước 2 → 7)
+   * [maxAgeMs]: lần chuyển app bình thường thì dùng số liệu đệm 10 giây; lần "hẹn kiểm tra lại"
+   * (hạn mức sắp hết, hết giờ mở khẩn cấp) thì truyền 0 để đọc số mới nhất.
+   */
+  fun checkGate(packageName: String, nowMs: Long, maxAgeMs: Long): GateCheck = synchronized(LOCK) {
+    val tz = TimeZone.getDefault()
+    val settings = readSettings()
+    var row = rolloverLocked(nowMs, settings) // bước 2: chốt sổ nếu cần
+    val rule = db.rule(packageName)
+    val restricted = rule?.type == AppRule.RESTRICTED
+
+    // App không bị giới hạn (đa số các lần chuyển app): trả lời ngay, không đọc nhật ký Android.
+    var usedMs: Long? = null
+    var emergencyUntil: Long? = null
+    if (restricted) {
+      row = refreshTodayLocked(row, nowMs, maxAgeMs)
+      emergencyUntil = db.emergencyUntil(packageName)
+      if (rule?.dailyLimitMin != null) {
+        usedMs = todayEventsLocked(nowMs, maxAgeMs)?.let { ev ->
+          UsageCalculator.compute(ev.list, setOf(packageName), LocalDates.startOfDayMs(nowMs, tz), nowMs).totalMs
+        }
       }
     }
-    return row
+
+    val input = LockDecider.Input(
+      rule = rule,
+      nowMs = nowMs,
+      emergencyUntilMs = emergencyUntil,
+      studiedSec = row.studiedSec,
+      targetMin = row.targetMin,
+      usedMsToday = usedMs,
+      endOfDayMs = LocalDates.endMs(LocalDates.dateOf(nowMs, tz), tz),
+    )
+    val decision = LockDecider.decide(input)
+    val study = if (decision is LockDecider.Decision.Block) studyPackageLocked(settings) else null
+    GateCheck(packageName, rule, input, decision, row, study)
   }
+
+  /** App học chính, để màn khóa và thông báo nhắc học mở (null nếu chưa có app học nào). */
+  fun studyPackage(): String? = synchronized(LOCK) { studyPackageLocked(readSettings()) }
+
+  /** App học chính (DESIGN 5.6): app đã chọn trong Cài đặt, nếu chưa chọn thì app bắt buộc đầu tiên. */
+  private fun studyPackageLocked(settings: AppSettings): String? =
+    settings.primaryStudyApp ?: db.rules().firstOrNull { it.type == AppRule.MANDATORY }?.packageName
+
+  /** Ghi một dòng vào nhật ký gác cổng (DESIGN 5.10). */
+  fun log(type: String, packageName: String?, detail: String?, atMs: Long = System.currentTimeMillis()) =
+    synchronized(LOCK) { db.log(type, packageName, detail, atMs) }
+
+  /** Nhật ký gác cổng, dòng mới nhất trước (màn Nhật ký gác cổng, DESIGN 5.10). */
+  fun getLog(limit: Int): List<LogRow> = synchronized(LOCK) { db.logs(limit.coerceIn(1, 500)) }
+
+  /** Thời điểm của dòng nhật ký mới nhất (null nếu trống). */
+  fun lastLogAt(): Long? = synchronized(LOCK) { db.latestLogAt() }
+
+  fun clearLog() = synchronized(LOCK) { db.clearLog() }
 
   /**
    * Trả về hàm "đo số giây học trong khoảng [start, end)", hoặc null nếu chưa có quyền
@@ -105,7 +218,7 @@ internal class LockinRepository private constructor(context: Context) {
         db.updateOpenDay(DayLedger.withNewBase(today, newBase))
       }
     }
-    // Phase 4: hẹn lại báo thức ở đây.
+    // Hẹn lại báo thức nhắc học: việc này do LockinCoreModule làm ngay sau khi lưu (DESIGN 7).
   }
 
   /** Đọc cài đặt từ Sổ; mục nào chưa lưu hoặc bị hỏng thì dùng giá trị mặc định. */
@@ -165,10 +278,15 @@ internal class LockinRepository private constructor(context: Context) {
 
   /** Thay toàn bộ danh sách quy tắc. App không có trong danh sách sẽ trở về "Bình thường". */
   fun saveRules(rules: List<AppRule>, nowMs: Long = System.currentTimeMillis()) = synchronized(LOCK) {
+    val protectedPackages = system.get().protectedPackages
     for (r in rules) {
       require(r.packageName.isNotBlank()) { "Thiếu package name" }
       require(r.type == AppRule.MANDATORY || r.type == AppRule.RESTRICTED) { "Loại app không hợp lệ: ${r.type}" }
       require(r.dailyLimitMin == null || r.dailyLimitMin in 1..1440) { "Hạn mức phải từ 1 đến 1440 phút" }
+      // DESIGN 5.1: khóa nhầm LockIn, Cài đặt, màn hình chính hay System UI thì người dùng bị kẹt.
+      require(r.type != AppRule.RESTRICTED || r.packageName !in protectedPackages) {
+        "Không thể giới hạn ${r.label}: đây là LockIn, Cài đặt, màn hình chính hoặc System UI"
+      }
     }
     require(rules.map { it.packageName }.toSet().size == rules.size) { "Một app chỉ được có một quy tắc" }
     // Chốt sổ hôm qua bằng danh sách app học CŨ trước khi đổi danh sách.

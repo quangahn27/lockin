@@ -51,16 +51,28 @@ internal class UsageReader(private val context: Context) {
     }
   }
 
+  /** Danh sách sự kiện đã chép ra từ Nhật ký Android. [hasData]: xem giải thích ở Measurement. */
+  data class Events(val list: List<UsageCalculator.Event>, val hasData: Boolean)
+
   /**
    * Đo thời gian của các app [packages] trong khoảng [windowStartMs, windowEndMs]
    * (thường là một ngày: từ 00:00 đến 24:00, hoặc đến "bây giờ" nếu là hôm nay).
-   * Theo DESIGN 5.2: đọc dư 2 giờ trước đầu khoảng để biết app nào đang mở sẵn lúc nửa đêm.
    */
   fun measure(packages: Set<String>, windowStartMs: Long, windowEndMs: Long): Measurement {
-    val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-    // Trả về null khi máy vừa khởi động mà chưa mở khóa lần nào (dữ liệu còn bị mã hóa).
-    val raw = usm.queryEvents(windowStartMs - LOOKBACK_MS, windowEndMs)
+    val events = readEvents(windowStartMs, windowEndMs)
       ?: return Measurement(UsageCalculator.Result(packages.associateWith { 0L }, 0L), hasData = false)
+    return Measurement(UsageCalculator.compute(events.list, packages, windowStartMs, windowEndMs), events.hasData)
+  }
+
+  /**
+   * Chép sự kiện trong khoảng [windowStartMs, windowEndMs] ra danh sách. Gác cổng dùng hàm này để
+   * đọc Nhật ký Android MỘT lần rồi tính cho nhiều nhóm app (app học, app bị giới hạn).
+   * Theo DESIGN 5.2: đọc dư 2 giờ trước đầu khoảng để biết app nào đang mở sẵn lúc nửa đêm.
+   * Trả về null khi Android không cho đọc (máy vừa khởi động mà chưa mở khóa lần nào).
+   */
+  fun readEvents(windowStartMs: Long, windowEndMs: Long): Events? {
+    val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+    val raw = usm.queryEvents(windowStartMs - LOOKBACK_MS, windowEndMs) ?: return null
 
     val events = ArrayList<UsageCalculator.Event>()
     var hasData = false
@@ -79,7 +91,7 @@ internal class UsageReader(private val context: Context) {
       } ?: continue
       events += UsageCalculator.Event(e.timeStamp, type, e.packageName, e.className)
     }
-    return Measurement(UsageCalculator.compute(events, packages, windowStartMs, windowEndMs), hasData)
+    return Events(events, hasData)
   }
 
   private companion object {

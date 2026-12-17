@@ -81,12 +81,11 @@ def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBu
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
-// [LockIn] release signing
-// Đọc thông tin ký từ ~/.lockin-keystore/signing.properties (nằm ngoài repo).
-def lockinSigningFile = new File(System.getProperty("user.home"), ".lockin-keystore/signing.properties")
-def lockinSigning = new Properties()
-if (lockinSigningFile.exists()) {
-    lockinSigningFile.withInputStream { lockinSigning.load(it) }
+// [LockIn] Thiếu biến ký thì DỪNG build release (không tạo APK chưa ký).
+gradle.taskGraph.whenReady { graph ->
+    if (graph.hasTask(':app:packageRelease') && !project.hasProperty('LOCKIN_RELEASE_STORE_FILE')) {
+        throw new GradleException("[LockIn] Thiếu các biến LOCKIN_RELEASE_* trong ~/.gradle/gradle.properties, không ký được APK release. Xem plugins/withReleaseSigning.js")
+    }
 }
 
 android {
@@ -106,13 +105,13 @@ android {
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
     signingConfigs {
+        // [LockIn] release signing: các biến LOCKIN_RELEASE_* nằm trong ~/.gradle/gradle.properties
         release {
-            // [LockIn] Chỉ điền khi có file signing.properties; nếu thiếu, build release sẽ báo lỗi.
-            if (lockinSigningFile.exists()) {
-                storeFile new File(lockinSigningFile.parentFile, lockinSigning['storeFile'])
-                storePassword lockinSigning['storePassword']
-                keyAlias lockinSigning['keyAlias']
-                keyPassword lockinSigning['keyPassword']
+            if (project.hasProperty('LOCKIN_RELEASE_STORE_FILE')) {
+                storeFile file(LOCKIN_RELEASE_STORE_FILE)
+                storePassword LOCKIN_RELEASE_STORE_PASSWORD
+                keyAlias LOCKIN_RELEASE_KEY_ALIAS
+                keyPassword LOCKIN_RELEASE_KEY_PASSWORD
             }
         }
         debug {

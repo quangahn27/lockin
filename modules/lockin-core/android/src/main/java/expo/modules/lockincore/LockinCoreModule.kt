@@ -186,6 +186,32 @@ class LockinCoreModule : Module() {
       }
     }
 
+    // ---------- Hành động ----------
+
+    // Người dùng vừa vượt qua thử thách ở màn "Mở khẩn cấp" (DESIGN 5.7): cấp phiên rồi mở app đó.
+    // Trả về { ok, reason?, untilMs? }. ok = false thì KHÔNG mở app (hết lượt / app không bị giới hạn).
+    AsyncFunction("grantEmergencyUnlock") { packageName: String ->
+      // Kiểm tra mở được app TRƯỚC khi cấp, để không mất lượt khi app đã bị gỡ.
+      launchIntent(packageName)
+      when (val r = repo().grantEmergency(packageName)) {
+        is EmergencyPolicy.Result.Granted -> {
+          launch(packageName)
+          mapOf("ok" to true, "untilMs" to r.untilMs.toDouble())
+        }
+        // Đang trong phiên cũ, hoặc app không còn bị khóa: mở app luôn, không tốn lượt.
+        is EmergencyPolicy.Result.NotNeeded -> {
+          launch(packageName)
+          mapOf("ok" to true, "untilMs" to r.untilMs?.toDouble())
+        }
+        is EmergencyPolicy.Result.Refused -> mapOf("ok" to false, "reason" to r.reason.name)
+      }
+    }
+
+    // Mở một app bất kỳ theo package name (DESIGN 7: launchApp), ví dụ nút "Mở app học".
+    Function("launchApp") { packageName: String ->
+      launch(packageName)
+    }
+
     // ---------- Nhắc nhở ----------
 
     // Gửi thông báo thử ngay (nghe thử chuông/rung). Trả về false nếu thông báo của LockIn đang bị tắt.
@@ -239,6 +265,20 @@ class LockinCoreModule : Module() {
   // ----- Hàm phụ -----
 
   private fun repo() = LockinRepository.get(context)
+
+  /**
+   * Mở app [packageName] (màn hình chính của app đó). Mở "từ" màn hình LockIn đang hiện nếu có,
+   * nếu không thì thêm cờ NEW_TASK như Android yêu cầu. App đã bị gỡ thì báo lỗi về TypeScript.
+   */
+  private fun launch(packageName: String) {
+    val intent = launchIntent(packageName)
+    val activity = appContext.currentActivity
+    if (activity != null) activity.startActivity(intent)
+    else context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  }
+
+  private fun launchIntent(packageName: String): Intent =
+    context.packageManager.getLaunchIntentForPackage(packageName) ?: throw AppNotFoundException(packageName)
 
   private fun appInfoIntent() =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
@@ -312,6 +352,10 @@ private fun AppSettings.toMap() = mapOf(
   "commitmentText" to commitmentText,
   "primaryStudyApp" to primaryStudyApp,
 )
+
+/** Lỗi gửi về TypeScript khi app cần mở không có (đã bị gỡ, hoặc không có màn hình chính). */
+internal class AppNotFoundException(pkg: String) :
+  CodedException("ERR_APP_NOT_FOUND", "Không mở được app '$pkg' (có thể đã bị gỡ)", null)
 
 /** Lỗi gửi về TypeScript khi gọi openSettings với loại trang không hỗ trợ. */
 internal class UnknownSettingsKindException(kind: String) :

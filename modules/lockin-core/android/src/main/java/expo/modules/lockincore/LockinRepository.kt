@@ -4,6 +4,9 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -36,6 +39,10 @@ internal class LockinRepository private constructor(context: Context) {
     val row: DayRow,
     /** App học chính, mở bằng nút "Mở app học ngay" trên màn khóa (null nếu chưa có app học). */
     val studyPackage: String?,
+    /** Số lượt mở khẩn cấp còn lại hôm nay: 0 thì màn khóa ẩn nút "Mở khẩn cấp" (DESIGN 5.6). */
+    val emergencyLeft: Int,
+    /** Mỗi lượt mở khẩn cấp được bao nhiêu phút (ghi trên nút của màn khóa). */
+    val emergencyMinutes: Int,
   )
 
   /**
@@ -51,7 +58,7 @@ internal class LockinRepository private constructor(context: Context) {
   fun getToday(nowMs: Long = System.currentTimeMillis()): TodayView = synchronized(LOCK) {
     val settings = readSettings()
     val row = prepareLocked(nowMs, settings)
-    TodayView(row, (settings.emergencyPerDay - row.emergencyUsed).coerceAtLeast(0))
+    TodayView(row, EmergencyPolicy.left(settings.emergencyPerDay, row, todayOf(nowMs)))
   }
 
   fun getHistory(from: String, to: String, nowMs: Long = System.currentTimeMillis()): List<DayRow> =
@@ -129,8 +136,30 @@ internal class LockinRepository private constructor(context: Context) {
    * (hạn mức sắp hết, hết giờ mở khẩn cấp) thì truyền 0 để đọc số mới nhất.
    */
   fun checkGate(packageName: String, nowMs: Long, maxAgeMs: Long): GateCheck = synchronized(LOCK) {
-    val tz = TimeZone.getDefault()
     val settings = readSettings()
+    val (row, input) = gateInputLocked(packageName, nowMs, maxAgeMs, settings)
+    val decision = LockDecider.decide(input)
+    val blocked = decision is LockDecider.Decision.Block
+    GateCheck(
+      packageName, input.rule, input, decision, row,
+      studyPackage = if (blocked) studyPackageLocked(settings) else null,
+      emergencyLeft = EmergencyPolicy.left(settings.emergencyPerDay, row, todayOf(nowMs)),
+      emergencyMinutes = settings.emergencyMinutes,
+    )
+  }
+
+  /**
+   * Gom dữ liệu để LockDecider quyết định cho app [packageName]: chốt sổ nếu cần (bước 2), rồi với
+   * app bị giới hạn thì đọc số giây đã học, thời gian đã dùng app và phiên mở khẩn cấp.
+   * Trả về dòng Sổ đã dùng và dữ liệu đầu vào cho LockDecider.
+   */
+  private fun gateInputLocked(
+    packageName: String,
+    nowMs: Long,
+    maxAgeMs: Long,
+    settings: AppSettings,
+  ): Pair<DayRow, LockDecider.Input> {
+    val tz = TimeZone.getDefault()
     var row = rolloverLocked(nowMs, settings) // bước 2: chốt sổ nếu cần
     val rule = db.rule(packageName)
     val restricted = rule?.type == AppRule.RESTRICTED
@@ -148,7 +177,7 @@ internal class LockinRepository private constructor(context: Context) {
       }
     }
 
-    val input = LockDecider.Input(
+    return row to LockDecider.Input(
       rule = rule,
       nowMs = nowMs,
       emergencyUntilMs = emergencyUntil,
@@ -157,10 +186,47 @@ internal class LockinRepository private constructor(context: Context) {
       usedMsToday = usedMs,
       endOfDayMs = LocalDates.endMs(LocalDates.dateOf(nowMs, tz), tz),
     )
-    val decision = LockDecider.decide(input)
-    val study = if (decision is LockDecider.Decision.Block) studyPackageLocked(settings) else null
-    GateCheck(packageName, rule, input, decision, row, study)
   }
+
+  // ===================== Mở khẩn cấp (DESIGN 5.7) =====================
+
+  /**
+   * Người dùng vừa vượt qua thử thách ở màn "Mở khẩn cấp": cấp phiên cho app [packageName].
+   * Luật nằm ở EmergencyPolicy (lớp thuần). Ở đây chỉ lấy số liệu MỚI NHẤT (không dùng số đệm),
+   * rồi ghi Sổ: hạn của phiên, số lần đã dùng hôm nay, và một dòng EMERGENCY trong nhật ký gác cổng.
+   * Việc mở app do LockinCoreModule làm sau khi hàm này trả về.
+   */
+  fun grantEmergency(packageName: String, nowMs: Long = System.currentTimeMillis()): EmergencyPolicy.Result =
+    synchronized(LOCK) {
+      val settings = readSettings()
+      val (row, input) = gateInputLocked(packageName, nowMs, maxAgeMs = 0, settings)
+      // App có bị khóa không nếu KHÔNG tính phiên khẩn cấp đang có? Chỉ app đang bị chặn mới cần mở (#25).
+      val blocked = LockDecider.decide(input.copy(emergencyUntilMs = null)) is LockDecider.Decision.Block
+      val result = EmergencyPolicy.decide(
+        rule = input.rule,
+        blockedWithoutEmergency = blocked,
+        activeUntilMs = input.emergencyUntilMs,
+        nowMs = nowMs,
+        row = row,
+        today = todayOf(nowMs),
+        perDay = settings.emergencyPerDay,
+        minutes = settings.emergencyMinutes,
+      )
+      if (result is EmergencyPolicy.Result.Granted) {
+        db.inTransaction {
+          db.deleteExpiredEmergency(nowMs)
+          db.setEmergencyUntil(packageName, result.untilMs)
+          db.updateOpenDay(row.copy(emergencyUsed = result.usedAfter))
+        }
+        val label = input.rule?.label ?: packageName
+        db.log(
+          "EMERGENCY", packageName,
+          "$label: mở khẩn cấp đến ${hhmm(result.untilMs)} (lượt ${result.usedAfter}/${settings.emergencyPerDay})",
+          nowMs,
+        )
+      }
+      result
+    }
 
   /** App học chính, để màn khóa và thông báo nhắc học mở (null nếu chưa có app học nào). */
   fun studyPackage(): String? = synchronized(LOCK) { studyPackageLocked(readSettings()) }
@@ -255,7 +321,8 @@ internal class LockinRepository private constructor(context: Context) {
           }.distinct().sorted()
           out[KEY_REMINDERS] = JSONArray(times).toString()
         }
-        "emergencyPerDay" -> out[KEY_EMERGENCY_PER_DAY] = intIn(name, v, 0, 10).toString()
+        // Quyết định #25: chỉnh được từ 0 đến 2 lượt mỗi ngày.
+        "emergencyPerDay" -> out[KEY_EMERGENCY_PER_DAY] = intIn(name, v, 0, 2).toString()
         "emergencyMinutes" -> out[KEY_EMERGENCY_MINUTES] = intIn(name, v, 1, 60).toString()
         "commitmentText" -> {
           val text = (v as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: bad(name, "không được để trống")
@@ -295,6 +362,11 @@ internal class LockinRepository private constructor(context: Context) {
   }
 
   // ===================== Hàm phụ =====================
+
+  private fun todayOf(nowMs: Long): String = LocalDates.dateOf(nowMs, TimeZone.getDefault())
+
+  private fun hhmm(ms: Long): String =
+    SimpleDateFormat("HH:mm", Locale.ROOT).apply { timeZone = TimeZone.getDefault() }.format(Date(ms))
 
   private fun intIn(name: String, v: Any?, min: Int, max: Int): Int {
     val d = (v as? Number)?.toDouble() ?: bad(name, "phải là số")

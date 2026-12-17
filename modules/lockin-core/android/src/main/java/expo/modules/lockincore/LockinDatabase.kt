@@ -175,11 +175,25 @@ internal class LockinDatabase private constructor(context: Context) :
 
   // ===================== Mở khẩn cấp (emergency_unlock) =====================
 
-  /** Hạn của phiên mở khẩn cấp cho app này (mili giây), hoặc null nếu không có. Phase 5 mới ghi bảng này. */
+  /** Hạn của phiên mở khẩn cấp cho app này (mili giây), hoặc null nếu không có. Có thể đã hết hạn. */
   fun emergencyUntil(packageName: String): Long? =
     readableDatabase.rawQuery(
       "SELECT until_ms FROM emergency_unlock WHERE package_name = ?", arrayOf(packageName),
     ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+
+  /** Ghi phiên mở khẩn cấp mới cho app này (thay phiên cũ nếu có). Mỗi app chỉ có một dòng. */
+  fun setEmergencyUntil(packageName: String, untilMs: Long) {
+    val cv = ContentValues().apply {
+      put("package_name", packageName)
+      put("until_ms", untilMs)
+    }
+    writableDatabase.insertWithOnConflict("emergency_unlock", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+  }
+
+  /** Dọn các phiên đã hết hạn, để bảng không phình ra theo thời gian. */
+  fun deleteExpiredEmergency(nowMs: Long) {
+    writableDatabase.delete("emergency_unlock", "until_ms <= ?", arrayOf(nowMs.toString()))
+  }
 
   // ===================== Nhật ký gác cổng (gatekeeper_log) =====================
 

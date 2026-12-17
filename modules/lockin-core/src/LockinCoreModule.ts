@@ -4,6 +4,7 @@ import type {
   AppRule,
   BuildInfo,
   DayLog,
+  EmergencyGrant,
   GatekeeperLogEntry,
   GatekeeperStatus,
   InstalledApp,
@@ -34,6 +35,15 @@ declare class LockinCoreModule extends NativeModule<{}> {
   getToday(): Promise<Today>;
   /** Các ngày từ `from` đến `to` (dạng YYYY-MM-DD, tính cả 2 đầu), xếp theo ngày tăng dần. */
   getHistory(from: string, to: string): Promise<DayLog[]>;
+
+  // Hành động
+  /**
+   * Cấp phiên mở khẩn cấp cho app đang bị chặn rồi mở app đó (DESIGN 5.7). Đang trong phiên cũ, hoặc app
+   * không còn bị khóa, thì mở app luôn mà không tốn lượt.
+   */
+  grantEmergencyUnlock(packageName: string): Promise<EmergencyGrant>;
+  /** Mở một app theo package name. Báo lỗi nếu app đã bị gỡ. */
+  launchApp(packageName: string): void;
 
   // Nhắc nhở
   /** Gửi thông báo thử ngay. Trả về false nếu thông báo của LockIn đang bị tắt. */

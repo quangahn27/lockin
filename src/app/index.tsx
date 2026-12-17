@@ -40,7 +40,7 @@ const ORANGE = '#FF8A00';
 const GREEN = '#2ECC71';
 const RED = '#FF5252';
 
-export default function Phase4Screen() {
+export default function HomeScreen() {
   const [perm, setPerm] = useState<PermissionStatus | null>(null);
   const [apps, setApps] = useState<InstalledApp[] | null>(null);
   const [rules, setRules] = useState<AppRule[]>([]);
@@ -173,7 +173,7 @@ export default function Phase4Screen() {
   const header = (
     <View>
       <Text style={styles.title}>LockIn</Text>
-      <Text style={styles.subtitle}>Phase 4 – Nhắc nhở và Nhật ký gác cổng (giao diện tạm)</Text>
+      <Text style={styles.subtitle}>Phase 5 – Mở khẩn cấp (giao diện tạm)</Text>
 
       {perm && <PermissionCard perm={perm} onChanged={refreshPerm} />}
 
@@ -184,6 +184,11 @@ export default function Phase4Screen() {
       {settings && (
         // key: lưu xong mục tiêu mới thì ô nhập hiện lại đúng giá trị đã lưu.
         <SettingsCard key={settings.baseTargetMin} settings={settings} onSave={saveSettings} />
+      )}
+
+      {settings && (
+        // key: lưu xong câu cam kết thì ô nhập hiện lại đúng câu đã lưu (đã bỏ khoảng trắng đầu/cuối).
+        <EmergencyCard key={settings.commitmentText} settings={settings} today={today} onSave={saveSettings} />
       )}
 
       {settings && (
@@ -487,6 +492,83 @@ function SettingsCard({
           accessibilityLabel="Chế độ trả nợ"
         />
       </View>
+    </View>
+  );
+}
+
+const PER_DAY_CHOICES = [0, 1, 2];
+
+/** Mở khẩn cấp (DESIGN 5.7): số lượt mỗi ngày (0–2) và câu cam kết phải gõ lại ở màn thử thách. */
+function EmergencyCard({
+  settings,
+  today,
+  onSave,
+}: {
+  settings: Settings;
+  today: Today | null;
+  onSave: (patch: Partial<Settings>) => void;
+}) {
+  const [draft, setDraft] = useState(settings.commitmentText);
+  const valid = draft.trim() !== '';
+  const dirty = valid && draft.trim() !== settings.commitmentText;
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>Mở khẩn cấp</Text>
+      <Text style={styles.hint}>
+        Trên màn khóa có nút mở app đang bị chặn trong {settings.emergencyMinutes} phút. Muốn mở phải gõ lại đúng câu
+        cam kết.
+      </Text>
+
+      <Text style={[styles.label, styles.gapTop]}>Số lượt mỗi ngày</Text>
+      <View style={styles.segment}>
+        {PER_DAY_CHOICES.map((n) => {
+          const on = settings.emergencyPerDay === n;
+          return (
+            <Pressable
+              key={n}
+              style={[styles.segmentItem, on && styles.segmentOn]}
+              onPress={() => !on && onSave({ emergencyPerDay: n })}
+              accessibilityLabel={`${n} lượt mở khẩn cấp mỗi ngày`}
+              accessibilityState={{ selected: on }}
+            >
+              <Text style={[styles.segmentText, on && styles.segmentTextOn]}>{n === 0 ? 'Tắt' : `${n} lượt`}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {today && (
+        <Text style={styles.hint}>
+          Hôm nay đã dùng {today.emergencyUsed} lượt, còn {today.emergencyLeft} lượt.
+        </Text>
+      )}
+
+      <Text style={[styles.label, styles.gapTop]}>Câu cam kết</Text>
+      <View style={styles.inlineRow}>
+        <TextInput
+          style={[styles.input, styles.flex]}
+          value={draft}
+          onChangeText={setDraft}
+          multiline
+          autoCorrect={false}
+          accessibilityLabel="Câu cam kết"
+        />
+        <Pressable
+          style={[styles.smallButton, !dirty && styles.disabled]}
+          disabled={!dirty}
+          onPress={() => onSave({ commitmentText: draft.trim() })}
+          accessibilityLabel="Lưu câu cam kết"
+        >
+          <Text style={styles.buttonText}>Lưu</Text>
+        </Pressable>
+      </View>
+      <Text style={styles.hint}>
+        {valid
+          ? dirty
+            ? 'Chưa lưu.'
+            : 'Đã lưu ✓'
+          : 'Câu cam kết không được để trống.'}
+      </Text>
     </View>
   );
 }

@@ -92,3 +92,12 @@ export type DayLog = {
   emergencyUsed: number;
   closed: boolean;
 };
+
+/** Kết quả của grantEmergencyUnlock (DESIGN 5.7). ok = false thì app KHÔNG được mở. */
+export type EmergencyGrant = {
+  ok: boolean;
+  /** NO_QUOTA: hết lượt hôm nay. NOT_RESTRICTED: app không thuộc nhóm bị giới hạn. */
+  reason?: 'NO_QUOTA' | 'NOT_RESTRICTED';
+  /** Hạn của phiên mở khẩn cấp (mili giây). null nếu app không còn bị khóa nên không cần phiên nào. */
+  untilMs?: number | null;
+};

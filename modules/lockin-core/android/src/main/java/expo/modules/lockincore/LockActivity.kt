@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -26,7 +27,7 @@ import android.window.OnBackInvokedDispatcher
  * Màn này chạy trong một "task" riêng (taskAffinity trong AndroidManifest.xml), không nằm chung với
  * giao diện chính của LockIn, và không hiện trong danh sách đa nhiệm.
  *
- * Nút "Mở khẩn cấp 5 phút" sẽ được thêm ở Phase 5.
+ * 3 nút (DESIGN 5.6): Mở app học ngay · Về màn hình chính · Mở khẩn cấp (ẩn khi hết lượt).
  */
 class LockActivity : Activity() {
 
@@ -69,6 +70,9 @@ class LockActivity : Activity() {
     val debtMin = intent.getIntExtra(EXTRA_DEBT_MIN, 0)
     val limitMin = intent.getIntExtra(EXTRA_LIMIT_MIN, 0)
     val studyPkg = intent.getStringExtra(EXTRA_STUDY_PACKAGE)
+    val blockedPkg = intent.getStringExtra(EXTRA_PACKAGE)
+    val emergencyLeft = intent.getIntExtra(EXTRA_EMERGENCY_LEFT, 0)
+    val emergencyMinutes = intent.getIntExtra(EXTRA_EMERGENCY_MINUTES, 5)
 
     val root = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -109,7 +113,35 @@ class LockActivity : Activity() {
     }
     // Nút 2: về màn hình chính.
     root.addView(button("Về màn hình chính", DARK, Color.WHITE, top = if (launch != null) 12 else 40) { goHome() })
+
+    // Nút 3: mở khẩn cấp (DESIGN 5.6, 5.7). Ẩn khi hết lượt hoặc số lượt mỗi ngày đặt là 0.
+    // Màu xám, đặt cuối cùng và cách xa hai nút trên: đây là lối thoát cuối, không phải lựa chọn chính.
+    if (blockedPkg != null && emergencyLeft > 0) {
+      root.addView(
+        button("Mở khẩn cấp $emergencyMinutes phút · còn $emergencyLeft lượt", BLACK_SOFT, GRAY, top = 36) {
+          openEmergencyChallenge(blockedPkg)
+        },
+      )
+    }
     return root
+  }
+
+  /**
+   * Mở màn thử thách (viết bằng React Native) qua đường dẫn lockin://emergency?pkg=<app bị chặn>.
+   * Màn đó chậm hơn màn khóa khoảng 0,5–2 giây vì phải khởi động JavaScript (DESIGN 5.6, chấp nhận được).
+   * Lỗi thì đưa người dùng về màn hình chính, không để kẹt.
+   */
+  private fun openEmergencyChallenge(pkg: String) {
+    try {
+      val uri = Uri.parse("lockin://emergency?pkg=${Uri.encode(pkg)}")
+      startActivity(
+        Intent(Intent.ACTION_VIEW, uri).setPackage(packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+      )
+      finish()
+    } catch (t: Throwable) {
+      Log.e(TAG, "Không mở được màn thử thách", t)
+      goHome()
+    }
   }
 
   /** Đưa người dùng về màn hình chính (launcher) rồi đóng màn khóa. */
@@ -159,6 +191,7 @@ class LockActivity : Activity() {
     private val ORANGE = Color.parseColor("#FF8A00")
     private val GRAY = Color.parseColor("#9E9E9E")
     private val DARK = Color.parseColor("#222222")
+    private val BLACK_SOFT = Color.parseColor("#111111")
 
     private const val EXTRA_PACKAGE = "lockin.package"
     private const val EXTRA_LABEL = "lockin.label"
@@ -168,6 +201,8 @@ class LockActivity : Activity() {
     private const val EXTRA_DEBT_MIN = "lockin.debtMin"
     private const val EXTRA_LIMIT_MIN = "lockin.limitMin"
     private const val EXTRA_STUDY_PACKAGE = "lockin.studyPackage"
+    private const val EXTRA_EMERGENCY_LEFT = "lockin.emergencyLeft"
+    private const val EXTRA_EMERGENCY_MINUTES = "lockin.emergencyMinutes"
 
     /** Tạo lệnh mở màn khóa, kèm mọi số liệu cần hiển thị. Gác cổng gọi hàm này. */
     internal fun intentFor(context: Context, check: LockinRepository.GateCheck): Intent =
@@ -182,6 +217,8 @@ class LockActivity : Activity() {
         putExtra(EXTRA_DEBT_MIN, check.row.debtMin)
         putExtra(EXTRA_LIMIT_MIN, check.rule?.dailyLimitMin ?: 0)
         putExtra(EXTRA_STUDY_PACKAGE, check.studyPackage)
+        putExtra(EXTRA_EMERGENCY_LEFT, check.emergencyLeft)
+        putExtra(EXTRA_EMERGENCY_MINUTES, check.emergencyMinutes)
       }
   }
 }

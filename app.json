@@ -10,7 +10,7 @@
     "backgroundColor": "#000000",
     "android": {
       "package": "com.finalstyle.lockin",
-      "versionCode": 4,
+      "versionCode": 5,
       "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW"],
       "adaptiveIcon": {
         "backgroundColor": "#000000",
@@ -20,6 +20,6 @@
       },
       "predictiveBackGestureEnabled": false
     },
-    "plugins": ["expo-router", "./plugins/withReleaseSigning"]
+    "plugins": ["expo-router", "./plugins/withReleaseSigning", "./plugins/withDarkSystemBars", "expo-sharing"]
   }
 }

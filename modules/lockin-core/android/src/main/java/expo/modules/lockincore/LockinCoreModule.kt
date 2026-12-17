@@ -260,6 +260,26 @@ class LockinCoreModule : Module() {
     AsyncFunction("clearGatekeeperLog") {
       repo().clearLog()
     }
+
+    // ---------- Sao lưu (DESIGN 7) ----------
+
+    // Xuất toàn bộ dữ liệu học ra chữ JSON (có schemaVersion). Việc lưu thành file do TypeScript làm.
+    AsyncFunction("exportData") {
+      repo().exportJson()
+    }
+
+    // Xuất rồi lưu luôn thành file trong Download/LockIn (một chạm, không cần chọn thư mục).
+    // Trả về đường dẫn để hiện cho người dùng.
+    AsyncFunction("saveBackupToDownloads") { fileName: String ->
+      DownloadsWriter.save(context, fileName, repo().exportJson())
+    }
+
+    // Nhập bản sao lưu: kiểm tra hết rồi mới thay TOÀN BỘ dữ liệu. Giờ nhắc có thể đã đổi nên hẹn lại báo thức.
+    AsyncFunction("importData") { json: String ->
+      repo().importJson(json)
+      ReminderAlarms.reschedule(context)
+      Unit
+    }
   }
 
   // ----- Hàm phụ -----

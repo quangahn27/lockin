@@ -37,25 +37,28 @@ yarn-error.*
 *.tsbuildinfo
 
 # generated native folders
+# (android/ CÓ đẩy lên git theo yêu cầu của chủ dự án; dự án không làm iOS)
 /ios
-/android
 
 # ---- LockIn ----
 # Tài liệu dự án: chỉ giữ trên máy, không đẩy lên git
+docs/
 DESIGN.md
 CLAUDE.md
 AGENTS.md
 .claude/
 
-# Keystore và mật khẩu ký APK (vốn nằm ở ~/.lockin-keystore/, chặn thêm cho chắc)
+# Keystore THẬT của LockIn nằm ở ~/.lockin-keystore/ (ngoài repo).
+# Chặn thêm cho chắc, lỡ ai chép nó vào dự án. Riêng khóa debug công khai của Expo thì vẫn đẩy.
 *.keystore
+!android/app/debug.keystore
 signing.properties
 .lockin-keystore/
 
-# Kết quả build của module Kotlin (Gradle tự sinh)
+# Bộ nhớ đệm và kết quả build của module Kotlin (Gradle tự sinh lại mỗi lần build/test).
+# Cùng lý do android/.gitignore chặn android/app/build/.
 modules/*/android/build/
 modules/*/android/.gradle/
-.cxx/
 
 # Cài đặt riêng của trình soạn thảo
 .vscode/

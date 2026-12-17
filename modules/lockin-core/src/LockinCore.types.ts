@@ -3,11 +3,41 @@
 
 export type BuildInfo = { versionName: string; versionCode: number };
 
-/** Phase 1 mới có quyền Truy cập dữ liệu sử dụng; các quyền khác thêm ở Phase sau. */
-export type PermissionStatus = { usageAccess: boolean };
+/** Trạng thái quyền (DESIGN 7, 9.2). */
+export type PermissionStatus = {
+  /** Truy cập dữ liệu sử dụng: để đo thời gian học. */
+  usageAccess: boolean;
+  /** Trợ năng (Accessibility): gác cổng đang được bật. */
+  accessibility: boolean;
+  /** Thông báo được phép hiện (kể cả kênh "Nhắc nhở học" chưa bị tắt). */
+  notifications: boolean;
+  /** Pin "Không hạn chế" (không bị tối ưu pin). */
+  batteryUnrestricted: boolean;
+  /** Được hẹn báo thức chính xác. */
+  exactAlarm: boolean;
+};
 
-/** Các trang Cài đặt mở được. Hiện mới có 'usage'. */
-export type SettingsKind = 'usage';
+/** Các trang Cài đặt mở được. */
+export type SettingsKind = 'usage' | 'accessibility' | 'notifications' | 'battery' | 'appInfo' | 'channel';
+
+/** Trạng thái gác cổng ở đầu màn Nhật ký gác cổng (DESIGN 5.10). Thời điểm tính bằng mili giây. */
+export type GatekeeperStatus = {
+  /** Gác cổng đang bật trong Cài đặt Trợ năng. */
+  enabled: boolean;
+  /** Lần hoạt động gần nhất của gác cổng. */
+  lastEventAt: number | null;
+  /** Giờ của lần báo thức nhắc học kế tiếp (null = không có giờ nhắc nào). */
+  nextReminderAt: number | null;
+};
+
+/** Một dòng nhật ký gác cổng. */
+export type GatekeeperLogEntry = {
+  atMs: number;
+  /** SERVICE_START | SERVICE_STOP | BLOCK | ALLOW | ROLLOVER | REMINDER_SENT | REMINDER_SKIPPED | EMERGENCY | ERROR */
+  type: string;
+  package: string | null;
+  detail: string | null;
+};
 
 export type InstalledApp = {
   packageName: string;

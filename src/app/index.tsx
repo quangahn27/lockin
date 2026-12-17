@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AppState,
   FlatList,
   Image,
+  PermissionsAndroid,
+  Platform,
   Pressable,
   StyleSheet,
   Switch,
@@ -15,14 +18,21 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   LockinCore,
   type AppRule,
+  type AppType,
   type DayLog,
+  type GatekeeperStatus,
   type InstalledApp,
+  type PermissionStatus,
   type Settings,
   type Today,
 } from '../lib/native';
 
-// GIAO DIỆN TẠM CHO PHASE 2: Hôm nay (mục tiêu + nợ), cài đặt mục tiêu gốc / trả nợ,
-// Sổ 14 ngày gần nhất, chọn app học. Phase 6 sẽ thay bằng 4 tab hoàn chỉnh theo DESIGN mục 8.
+// GIAO DIỆN TẠM CHO PHASE 4: quyền, Hôm nay (mục tiêu + nợ), cài đặt mục tiêu gốc / trả nợ,
+// giờ nhắc + thông báo thử + lối vào Nhật ký gác cổng, Sổ 14 ngày gần nhất, gán app Bắt buộc / Bị giới hạn.
+// Phase 6 sẽ thay bằng 4 tab theo DESIGN mục 8.
+
+/** "Bình thường" = không có quy tắc nào trong Sổ. */
+type Kind = 'NORMAL' | AppType;
 
 const REFRESH_MS = 5000;
 const HISTORY_DAYS = 14;
@@ -30,13 +40,17 @@ const ORANGE = '#FF8A00';
 const GREEN = '#2ECC71';
 const RED = '#FF5252';
 
-export default function Phase2Screen() {
-  const [usageAccess, setUsageAccess] = useState<boolean | null>(null);
+export default function Phase4Screen() {
+  const [perm, setPerm] = useState<PermissionStatus | null>(null);
   const [apps, setApps] = useState<InstalledApp[] | null>(null);
   const [rules, setRules] = useState<AppRule[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [today, setToday] = useState<Today | null>(null);
   const [history, setHistory] = useState<DayLog[]>([]);
+  const [status, setStatus] = useState<GatekeeperStatus | null>(null);
+  // Hai loại lỗi tách riêng: lỗi đọc Sổ (tự hết khi đọc lại được) và lỗi khi lưu (giữ đến lần lưu sau),
+  // để lỗi khi lưu không bị lần làm mới 5 giây xóa mất.
+  const [readError, setReadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(AppState.currentState === 'active');
@@ -51,13 +65,16 @@ export default function Phase2Screen() {
     return () => sub.remove();
   }, []);
 
+  const refreshPerm = useCallback(() => {
+    LockinCore.getPermissionStatus()
+      .then(setPerm)
+      .catch((e) => setError(String(e)));
+  }, []);
+
   // Mỗi lần quay lại LockIn (ví dụ vừa bật quyền trong Cài đặt) thì kiểm tra lại quyền.
   useEffect(() => {
-    if (!active) return;
-    LockinCore.getPermissionStatus()
-      .then((s) => setUsageAccess(s.usageAccess))
-      .catch((e) => setError(String(e)));
-  }, [active]);
+    if (active) refreshPerm();
+  }, [active, refreshPerm]);
 
   // Danh sách app, quy tắc và cài đặt chỉ cần tải một lần.
   useEffect(() => {
@@ -80,13 +97,15 @@ export default function Phase2Screen() {
       LockinCore.getToday()
         .then(async (t) => {
           const h = await LockinCore.getHistory(addDays(t.date, -(HISTORY_DAYS - 1)), t.date);
+          const st = await LockinCore.getGatekeeperStatus();
           if (cancelled) return;
           setToday(t);
           setHistory(h);
-          setError(null);
+          setStatus(st);
+          setReadError(null);
         })
         .catch((e) => {
-          if (!cancelled) setError(String(e));
+          if (!cancelled) setReadError(String(e));
         });
     };
     tick();
@@ -95,42 +114,54 @@ export default function Phase2Screen() {
       cancelled = true;
       clearInterval(id);
     };
-  }, [active, usageAccess, reloadKey]);
+  }, [active, perm?.usageAccess, reloadKey]);
 
   const saveSettings = (patch: Partial<Settings>) => {
     LockinCore.saveSettings(patch)
       .then(() => LockinCore.getSettings())
       .then((s) => {
         setSettings(s);
+        setError(null);
         setReloadKey((k) => k + 1);
       })
       .catch((e) => setError(String(e)));
   };
 
-  const mandatory = new Set(rules.filter((r) => r.type === 'MANDATORY').map((r) => r.packageName));
+  const ruleOf = new Map(rules.map((r) => [r.packageName, r]));
+  const mandatoryCount = rules.filter((r) => r.type === 'MANDATORY').length;
 
-  const toggleMandatory = (app: InstalledApp, on: boolean) => {
-    const others = rules.filter((r) => r.packageName !== app.packageName);
-    const next: AppRule[] = on
-      ? [
-          ...others,
-          {
-            packageName: app.packageName,
-            label: app.label,
-            type: 'MANDATORY',
-            lockUntilKpi: true,
-            dailyLimitMin: null,
-          },
-        ]
-      : others;
+  // Lưu TOÀN BỘ danh sách quy tắc. Lưu lỗi (ví dụ giới hạn app Cài đặt) thì đọc lại đúng dữ liệu trong Sổ.
+  const saveRules = (next: AppRule[]) => {
     setRules(next);
     LockinCore.saveRules(next)
-      .then(() => setReloadKey((k) => k + 1))
+      .then(() => {
+        setError(null);
+        setReloadKey((k) => k + 1);
+      })
       .catch((e) => {
         setError(String(e));
-        LockinCore.getRules().then(setRules); // lưu lỗi thì hiện lại đúng dữ liệu trong Sổ
+        LockinCore.getRules().then(setRules);
       });
   };
+
+  const setKind = (app: InstalledApp, kind: Kind) => {
+    const others = rules.filter((r) => r.packageName !== app.packageName);
+    if (kind === 'NORMAL') return saveRules(others);
+    const old = ruleOf.get(app.packageName);
+    saveRules([
+      ...others,
+      {
+        packageName: app.packageName,
+        label: app.label,
+        type: kind,
+        lockUntilKpi: old?.lockUntilKpi ?? true,
+        dailyLimitMin: kind === 'RESTRICTED' ? (old?.dailyLimitMin ?? null) : null,
+      },
+    ]);
+  };
+
+  const patchRule = (pkg: string, patch: Partial<AppRule>) =>
+    saveRules(rules.map((r) => (r.packageName === pkg ? { ...r, ...patch } : r)));
 
   const q = query.trim().toLowerCase();
   const shown = (apps ?? []).filter(
@@ -142,22 +173,12 @@ export default function Phase2Screen() {
   const header = (
     <View>
       <Text style={styles.title}>LockIn</Text>
-      <Text style={styles.subtitle}>Phase 2 – Sổ, chốt sổ và nợ (giao diện tạm)</Text>
+      <Text style={styles.subtitle}>Phase 4 – Nhắc nhở và Nhật ký gác cổng (giao diện tạm)</Text>
 
-      {usageAccess === false && (
-        <View style={[styles.card, styles.warnCard]}>
-          <Text style={styles.cardTitle}>Cần quyền “Truy cập dữ liệu sử dụng”</Text>
-          <Text style={styles.muted}>
-            LockIn cần quyền này để biết bạn đã dùng app học bao lâu. Bật cho LockIn rồi quay lại
-            đây.
-          </Text>
-          <Pressable style={styles.button} onPress={() => LockinCore.openSettings('usage')}>
-            <Text style={styles.buttonText}>Mở cài đặt</Text>
-          </Pressable>
-        </View>
-      )}
+      {perm && <PermissionCard perm={perm} onChanged={refreshPerm} />}
 
-      <TodayCard today={today} appCount={mandatory.size} />
+      <TodayCard today={today} appCount={mandatoryCount} />
+      {readError && <Text style={styles.error}>{readError}</Text>}
       {error && <Text style={styles.error}>{error}</Text>}
 
       {settings && (
@@ -165,9 +186,18 @@ export default function Phase2Screen() {
         <SettingsCard key={settings.baseTargetMin} settings={settings} onSave={saveSettings} />
       )}
 
+      {settings && (
+        <ReminderCard
+          times={settings.reminderTimes}
+          nextAt={status?.nextReminderAt ?? null}
+          onSave={(reminderTimes) => saveSettings({ reminderTimes })}
+          onError={setError}
+        />
+      )}
+
       <HistoryCard days={history} />
 
-      <Text style={styles.sectionTitle}>App học (Bắt buộc)</Text>
+      <Text style={styles.sectionTitle}>App: Bắt buộc / Bị giới hạn</Text>
       <TextInput
         style={styles.input}
         placeholder="Tìm app…"
@@ -196,27 +226,16 @@ export default function Phase2Screen() {
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.content}
         renderItem={({ item }) => {
-          const on = mandatory.has(item.packageName);
+          const rule = ruleOf.get(item.packageName);
           return (
-            <View style={styles.appRow}>
-              <Image source={{ uri: item.iconPath }} style={styles.icon} />
-              <View style={styles.flex}>
-                <Text style={styles.appLabel} numberOfLines={1}>
-                  {item.label}
-                </Text>
-                <Text style={styles.appPkg} numberOfLines={1}>
-                  {item.packageName}
-                </Text>
-              </View>
-              <Text style={[styles.badge, on && styles.badgeOn]}>{on ? 'Bắt buộc' : 'Bình thường'}</Text>
-              <Switch
-                value={on}
-                onValueChange={(v) => toggleMandatory(item, v)}
-                trackColor={{ true: ORANGE, false: '#333' }}
-                thumbColor="#FFFFFF"
-                accessibilityLabel={`Bắt buộc ${item.label}`}
-              />
-            </View>
+            <AppRow
+              // key theo hạn mức đã lưu: lưu xong thì ô nhập hiện lại đúng giá trị trong Sổ.
+              key={`${item.packageName}:${rule?.dailyLimitMin ?? ''}`}
+              app={item}
+              rule={rule}
+              onKind={(k) => setKind(item, k)}
+              onPatch={(p) => patchRule(item.packageName, p)}
+            />
           );
         }}
       />
@@ -225,6 +244,168 @@ export default function Phase2Screen() {
 }
 
 // ===================== Các thẻ =====================
+
+/**
+ * Xin quyền thông báo. Android 13+ phải hỏi người dùng bằng hộp thoại của hệ thống (dùng
+ * PermissionsAndroid có sẵn trong React Native). Đã từ chối 2 lần thì Android không hỏi nữa:
+ * khi đó mở trang thông báo của LockIn để bật tay.
+ */
+async function requestNotifications() {
+  if (Platform.OS === 'android' && Platform.Version >= 33) {
+    const r = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+    if (r === PermissionsAndroid.RESULTS.GRANTED) {
+      // Đã cho phép, nhưng kênh "Nhắc nhở học" có thể vẫn đang tắt: kiểm tra lại.
+      const p = await LockinCore.getPermissionStatus();
+      if (p.notifications) return;
+    }
+  }
+  LockinCore.openSettings('notifications');
+}
+
+function PermissionCard({ perm, onChanged }: { perm: PermissionStatus; onChanged: () => void }) {
+  const ok = perm.usageAccess && perm.accessibility && perm.notifications && perm.batteryUnrestricted && perm.exactAlarm;
+  return (
+    <View style={[styles.card, !ok && styles.warnCard]}>
+      <Text style={styles.cardTitle}>Quyền</Text>
+      <PermRow
+        name="Truy cập dữ liệu sử dụng"
+        why="Để biết bạn đã học bao lâu."
+        on={perm.usageAccess}
+        onOpen={() => LockinCore.openSettings('usage')}
+      />
+      <PermRow
+        name="Gác cổng (Trợ năng)"
+        why="Để khóa app bị giới hạn, kể cả khi LockIn đã tắt."
+        on={perm.accessibility}
+        onOpen={() => LockinCore.openSettings('accessibility')}
+      />
+      <PermRow
+        name="Thông báo"
+        why="Để nhắc khi tới giờ mà chưa học đủ."
+        on={perm.notifications}
+        onOpen={() => requestNotifications().finally(onChanged)}
+      />
+      <PermRow
+        name="Pin không hạn chế"
+        why="Để Android không tắt gác cổng và báo thức khi máy ngủ."
+        on={perm.batteryUnrestricted}
+        onOpen={() => LockinCore.openSettings('battery')}
+      />
+      <PermRow
+        name="Báo thức chính xác"
+        why="Để nhắc đúng giờ."
+        on={perm.exactAlarm}
+        onOpen={() => LockinCore.openSettings('appInfo')}
+      />
+    </View>
+  );
+}
+
+function PermRow(props: { name: string; why: string; on: boolean; onOpen: () => void }) {
+  return (
+    <View style={styles.switchRow} accessible accessibilityLabel={`${props.name}: ${props.on ? 'đang bật' : 'chưa bật'}`}>
+      <View style={styles.flex}>
+        <Text style={styles.label}>{props.name}</Text>
+        <Text style={[styles.hint, { color: props.on ? GREEN : ORANGE }]}>
+          {props.on ? 'Đang bật ✓' : `Chưa bật. ${props.why}`}
+        </Text>
+      </View>
+      {!props.on && (
+        <Pressable style={styles.smallButton} onPress={props.onOpen} accessibilityLabel={`Mở cài đặt ${props.name}`}>
+          <Text style={styles.smallButtonText}>Mở</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+const KINDS: { kind: Kind; text: string }[] = [
+  { kind: 'NORMAL', text: 'Thường' },
+  { kind: 'MANDATORY', text: 'Bắt buộc' },
+  { kind: 'RESTRICTED', text: 'Giới hạn' },
+];
+
+function AppRow(props: {
+  app: InstalledApp;
+  rule: AppRule | undefined;
+  onKind: (k: Kind) => void;
+  onPatch: (p: Partial<AppRule>) => void;
+}) {
+  const { app, rule } = props;
+  const kind: Kind = rule?.type ?? 'NORMAL';
+  const [limitDraft, setLimitDraft] = useState(rule?.dailyLimitMin ? String(rule.dailyLimitMin) : '');
+  const n = Number(limitDraft);
+  const limitValid = limitDraft.trim() === '' || (Number.isInteger(n) && n >= 1 && n <= 1440);
+  const newLimit = limitDraft.trim() === '' ? null : n;
+  const limitDirty = limitValid && newLimit !== (rule?.dailyLimitMin ?? null);
+
+  return (
+    <View style={styles.appRow}>
+      <View style={styles.inlineCenter}>
+        <Image source={{ uri: app.iconPath }} style={styles.icon} />
+        <View style={styles.flex}>
+          <Text style={styles.appLabel} numberOfLines={1}>
+            {app.label}
+          </Text>
+          <Text style={styles.appPkg} numberOfLines={1}>
+            {app.packageName}
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.segment}>
+        {KINDS.map(({ kind: k, text }) => (
+          <Pressable
+            key={k}
+            style={[styles.segmentItem, kind === k && styles.segmentOn]}
+            onPress={() => kind !== k && props.onKind(k)}
+            accessibilityLabel={`${text} ${app.label}`}
+            accessibilityState={{ selected: kind === k }}
+          >
+            <Text style={[styles.segmentText, kind === k && styles.segmentTextOn]}>{text}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      {rule?.type === 'RESTRICTED' && (
+        <View style={styles.restrictBox}>
+          <View style={styles.inlineCenter}>
+            <Text style={[styles.label, styles.flex]}>Khóa đến khi đủ mục tiêu ngày</Text>
+            <Switch
+              value={rule.lockUntilKpi}
+              onValueChange={(v) => props.onPatch({ lockUntilKpi: v })}
+              trackColor={{ true: ORANGE, false: '#333' }}
+              thumbColor="#FFFFFF"
+              accessibilityLabel={`Khóa đến khi đủ KPI ${app.label}`}
+            />
+          </View>
+          <View style={[styles.inlineCenter, styles.limitRow]}>
+            <Text style={[styles.label, styles.flex]}>Hạn mức mỗi ngày (phút)</Text>
+            <TextInput
+              style={[styles.input, styles.limitInput]}
+              keyboardType="number-pad"
+              value={limitDraft}
+              onChangeText={setLimitDraft}
+              placeholder="không"
+              placeholderTextColor="#666"
+              maxLength={4}
+              accessibilityLabel={`Hạn mức ${app.label}`}
+            />
+            <Pressable
+              style={[styles.smallButton, !limitDirty && styles.disabled]}
+              disabled={!limitDirty}
+              onPress={() => props.onPatch({ dailyLimitMin: newLimit })}
+              accessibilityLabel={`Lưu hạn mức ${app.label}`}
+            >
+              <Text style={styles.smallButtonText}>Lưu</Text>
+            </Pressable>
+          </View>
+          {!limitValid && <Text style={styles.hint}>Nhập số nguyên từ 1 đến 1440, hoặc để trống.</Text>}
+        </View>
+      )}
+    </View>
+  );
+}
 
 function TodayCard({ today, appCount }: { today: Today | null; appCount: number }) {
   if (!today) {
@@ -310,6 +491,108 @@ function SettingsCard({
   );
 }
 
+const TIME_RE = /^(\d{1,2}):(\d{2})$/;
+
+/** "7:05" → "07:05"; giờ sai thì trả về null. */
+function normalizeTime(text: string): string | null {
+  const m = TIME_RE.exec(text.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return `${pad(h)}:${pad(min)}`;
+}
+
+function ReminderCard(props: {
+  times: string[];
+  nextAt: number | null;
+  onSave: (times: string[]) => void;
+  onError: (e: string) => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const [testMsg, setTestMsg] = useState<string | null>(null);
+  const time = normalizeTime(draft);
+  const canAdd = time !== null && !props.times.includes(time);
+
+  const sendTest = () => {
+    LockinCore.sendTestNotification()
+      .then((ok) => setTestMsg(ok ? 'Đã gửi thông báo thử.' : 'Thông báo của LockIn đang bị tắt.'))
+      .catch((e) => props.onError(String(e)));
+  };
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>Nhắc nhở học</Text>
+      <Text style={styles.hint}>Tới giờ mà chưa học đủ thì LockIn gửi thông báo. Đã đủ thì không nhắc.</Text>
+
+      <View style={styles.chips}>
+        {props.times.length === 0 && <Text style={styles.muted}>Chưa có giờ nhắc nào.</Text>}
+        {props.times.map((t) => (
+          <Pressable
+            key={t}
+            style={styles.chip}
+            onPress={() => props.onSave(props.times.filter((x) => x !== t))}
+            accessibilityLabel={`Xóa giờ nhắc ${t}`}
+          >
+            <Text style={styles.chipText}>{t}  ✕</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      <View style={styles.inlineRow}>
+        <TextInput
+          style={[styles.input, styles.flex]}
+          value={draft}
+          onChangeText={setDraft}
+          placeholder="Giờ mới, ví dụ 20:00"
+          placeholderTextColor="#666"
+          keyboardType="numbers-and-punctuation"
+          maxLength={5}
+          accessibilityLabel="Giờ nhắc mới"
+        />
+        <Pressable
+          style={[styles.smallButton, !canAdd && styles.disabled]}
+          disabled={!canAdd}
+          onPress={() => {
+            if (!time) return;
+            props.onSave([...props.times, time]);
+            setDraft('');
+          }}
+          accessibilityLabel="Thêm giờ nhắc"
+        >
+          <Text style={styles.buttonText}>Thêm</Text>
+        </Pressable>
+      </View>
+      {draft.trim() !== '' && time === null && <Text style={styles.hint}>Nhập giờ dạng HH:MM, ví dụ 21:30.</Text>}
+
+      <Text style={[styles.label, styles.gapTop]}>
+        Lần nhắc kế tiếp: {props.nextAt ? formatDateTime(props.nextAt) : 'không có'}
+      </Text>
+
+      <View style={styles.inlineRow}>
+        <Pressable style={[styles.button, styles.flex, styles.noTop]} onPress={sendTest} accessibilityLabel="Gửi thông báo thử">
+          <Text style={styles.buttonText}>Gửi thông báo thử</Text>
+        </Pressable>
+        <Pressable
+          style={[styles.buttonDark, styles.flex]}
+          onPress={() => LockinCore.openSettings('channel')}
+          accessibilityLabel="Chỉnh chuông rung"
+        >
+          <Text style={styles.buttonDarkText}>Chuông / rung</Text>
+        </Pressable>
+      </View>
+      {testMsg && <Text style={styles.hint}>{testMsg}</Text>}
+
+      <Link href="/gatekeeper-log" asChild>
+        <Pressable style={styles.linkRow} accessibilityLabel="Mở nhật ký gác cổng">
+          <Text style={styles.label}>Nhật ký gác cổng</Text>
+          <Text style={styles.muted}>›</Text>
+        </Pressable>
+      </Link>
+    </View>
+  );
+}
+
 function HistoryCard({ days }: { days: DayLog[] }) {
   const newestFirst = [...days].reverse();
   return (
@@ -351,6 +634,21 @@ function formatDuration(totalSec: number): string {
   const m = Math.floor((totalSec % 3600) / 60);
   const s = totalSec % 60;
   return h > 0 ? `${h} giờ ${pad(m)} phút ${pad(s)} giây` : `${m} phút ${pad(s)} giây`;
+}
+
+/** Mili giây → "20:00 hôm nay" / "20:00 ngày mai" / "20:00 18/12". */
+function formatDateTime(ms: number): string {
+  const d = new Date(ms);
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const now = new Date();
+  const dayDiff = Math.round(
+    (new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() -
+      new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) /
+      86_400_000,
+  );
+  if (dayDiff === 0) return `${hm} hôm nay`;
+  if (dayDiff === 1) return `${hm} ngày mai`;
+  return `${hm} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
 }
 
 /** "2026-12-16" → "16/12/2026" (hoặc "16/12" nếu withYear = false). */
@@ -412,6 +710,35 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   inlineRow: { flexDirection: 'row', marginTop: 8 },
+  gapTop: { marginTop: 14 },
+  noTop: { marginTop: 0 },
+  buttonDark: {
+    backgroundColor: '#222222',
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+    marginLeft: 10,
+  },
+  buttonDarkText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10 },
+  chip: {
+    backgroundColor: '#222222',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    marginRight: 8,
+    marginBottom: 8,
+  },
+  chipText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
+  linkRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 16,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#333333',
+  },
   switchRow: { flexDirection: 'row', alignItems: 'center', marginTop: 18 },
   histRow: {
     flexDirection: 'row',
@@ -425,16 +752,28 @@ const styles = StyleSheet.create({
   histMark: { fontSize: 13, fontWeight: '700' },
   listCount: { marginTop: 8, marginBottom: 4 },
   appRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
     paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#222222',
   },
+  inlineCenter: { flexDirection: 'row', alignItems: 'center' },
+  segment: {
+    flexDirection: 'row',
+    backgroundColor: '#1C1C1C',
+    borderRadius: 10,
+    marginTop: 8,
+    padding: 3,
+  },
+  segmentItem: { flex: 1, paddingVertical: 7, borderRadius: 8, alignItems: 'center' },
+  segmentOn: { backgroundColor: ORANGE },
+  segmentText: { color: '#9E9E9E', fontSize: 13, fontWeight: '600' },
+  segmentTextOn: { color: '#000000' },
+  restrictBox: { backgroundColor: '#111111', borderRadius: 10, padding: 10, marginTop: 8 },
+  limitRow: { marginTop: 8 },
+  limitInput: { width: 80, textAlign: 'center', paddingVertical: 6 },
+  smallButtonText: { color: '#000000', fontSize: 14, fontWeight: '700', paddingVertical: 8 },
   icon: { width: 40, height: 40, borderRadius: 10, marginRight: 12 },
   appLabel: { color: '#FFFFFF', fontSize: 15 },
   appPkg: { color: '#666666', fontSize: 11 },
-  badge: { color: '#666666', fontSize: 11, marginHorizontal: 6 },
-  badgeOn: { color: ORANGE, fontWeight: '700' },
   footer: { textAlign: 'center', marginTop: 24 },
 });

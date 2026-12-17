@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cấu hình gác cổng (DESIGN 5.5):
+  - Chỉ nghe MỘT loại sự kiện: "cửa sổ mới hiện lên" (typeWindowStateChanged), tức là chuyển app.
+  - canRetrieveWindowContent="false": KHÔNG đọc nội dung màn hình (chữ, nút bấm...), chỉ biết tên app.
+  - Không ghi packageNames: nghe sự kiện của mọi app, vì app nào cũng có thể bị giới hạn.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+  android:description="@string/lockin_gatekeeper_description"
+  android:accessibilityEventTypes="typeWindowStateChanged"
+  android:accessibilityFeedbackType="feedbackGeneric"
+  android:accessibilityFlags="flagDefault"
+  android:notificationTimeout="0"
+  android:canRetrieveWindowContent="false"
+  android:isAccessibilityTool="false" />

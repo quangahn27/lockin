@@ -1,12 +1,17 @@
 package expo.modules.lockincore
 
+import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
+import java.util.TimeZone
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -33,6 +38,18 @@ class LockinCoreModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("LockinCore")
 
+    // Mỗi lần mở LockIn (JavaScript khởi động): tạo kênh thông báo và hẹn lại báo thức nhắc học.
+    // Lưới an toàn: nếu báo thức bị mất (ví dụ LockIn bị "Buộc dừng", Android xóa luôn báo thức)
+    // thì chỉ cần mở LockIn là báo thức được hẹn lại.
+    OnCreate {
+      try {
+        ReminderNotifier.ensureChannel(context)
+        ReminderAlarms.reschedule(context)
+      } catch (t: Throwable) {
+        Log.e("LockIn", "Lỗi khi hẹn báo thức lúc mở app", t)
+      }
+    }
+
     // Phiên bản của bản build đang cài (dùng ở màn Cài đặt và để kiểm tra cập nhật APK).
     Function("getBuildInfo") {
       val pm = context.packageManager
@@ -53,9 +70,19 @@ class LockinCoreModule : Module() {
 
     // ---------- Quyền ----------
 
-    // Phase 1 mới có quyền Truy cập dữ liệu sử dụng; các Phase sau sẽ thêm các quyền khác vào đây.
     AsyncFunction("getPermissionStatus") {
-      mapOf("usageAccess" to UsageReader(context).hasUsageAccess())
+      val ctx = context
+      mapOf(
+        "usageAccess" to UsageReader(ctx).hasUsageAccess(),
+        "accessibility" to GatekeeperService.isEnabled(ctx),
+        // Thông báo: đã cho phép (Android 13+ phải hỏi) và chưa tắt kênh "Nhắc nhở học".
+        "notifications" to ReminderNotifier.canPost(ctx),
+        // Pin "Không hạn chế": Android/Samsung không "ru ngủ" LockIn (DESIGN 9.2 bước 6).
+        "batteryUnrestricted" to ctx.getSystemService(PowerManager::class.java)
+          .isIgnoringBatteryOptimizations(ctx.packageName),
+        // Báo thức chính xác: có sẵn nhờ USE_EXACT_ALARM, dòng này để phát hiện nếu bị thu hồi.
+        "exactAlarm" to ReminderAlarms.canScheduleExact(ctx.getSystemService(AlarmManager::class.java)),
+      )
     }
 
     // Mở đúng trang Cài đặt để người dùng tự bật quyền (app không tự bật thay được).
@@ -66,6 +93,25 @@ class LockinCoreModule : Module() {
           // Một số máy không có trang riêng cho từng app, khi đó mở danh sách chung.
           fallback = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS),
         )
+        // Trang Trợ năng (Accessibility) để bật gác cổng.
+        "accessibility" -> openSettingsPage(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        // Trang thông báo của LockIn.
+        "notifications" -> openSettingsPage(notificationSettingsIntent(), fallback = appInfoIntent())
+        // Trang của riêng kênh "Nhắc nhở học": chỉnh chuông, rung (DESIGN 5.8).
+        "channel" -> {
+          ReminderNotifier.ensureChannel(context)
+          val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+              .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+              .putExtra(Settings.EXTRA_CHANNEL_ID, ReminderNotifier.CHANNEL_ID)
+          } else {
+            appInfoIntent()
+          }
+          openSettingsPage(intent, fallback = notificationSettingsIntent())
+        }
+        "battery" -> openSettingsPage(batteryIntent(), fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        // Trang thông tin app: nơi có "Cho phép cài đặt bị hạn chế" và mục Pin (DESIGN 9.2).
+        "appInfo" -> openSettingsPage(appInfoIntent())
         else -> throw UnknownSettingsKindException(kind)
       }
     }
@@ -101,8 +147,13 @@ class LockinCoreModule : Module() {
 
     // Nhận một phần cài đặt. Dùng Map (không dùng Record) để phân biệt "không gửi mục này"
     // với "gửi giá trị null" (ví dụ primaryStudyApp = null nghĩa là dùng app học đầu tiên).
+    // Lưu xong thì hẹn lại báo thức ngay (giờ nhắc có thể vừa đổi), DESIGN 5.8.
     AsyncFunction("saveSettings") { patch: Map<String, Any?> ->
       repo().saveSettings(patch)
+      ReminderAlarms.reschedule(context)
+      // Trả về "không có gì" (Promise<void>). Nếu bỏ dòng này, hàm sẽ trả về mốc vừa hẹn (một đối tượng
+      // Kotlin JavaScript không đọc được) và TypeScript nhận lỗi dù cài đặt đã được lưu.
+      Unit
     }
 
     // ---------- Dữ liệu ngày (mọi hàm đều chốt sổ trước khi trả kết quả) ----------
@@ -134,11 +185,85 @@ class LockinCoreModule : Module() {
         )
       }
     }
+
+    // ---------- Nhắc nhở ----------
+
+    // Gửi thông báo thử ngay (nghe thử chuông/rung). Trả về false nếu thông báo của LockIn đang bị tắt.
+    AsyncFunction("sendTestNotification") {
+      val ctx = context
+      if (!ReminderNotifier.canPost(ctx)) return@AsyncFunction false
+      val r = repo().getToday().row
+      val status = if (r.met) {
+        "Hôm nay đã đủ: học ${r.studiedSec / 60}/${r.targetMin} phút."
+      } else {
+        "Hôm nay còn thiếu ${LockDecider.missingMin(r.studiedSec, r.targetMin)} phút (mục tiêu ${r.targetMin} phút)."
+      }
+      ReminderNotifier.showTest(ctx, "Nhắc nhở học sẽ hiện giống thông báo này. $status", repo().studyPackage())
+      true
+    }
+
+    // ---------- Nhật ký gác cổng (DESIGN 5.10) ----------
+
+    AsyncFunction("getGatekeeperStatus") {
+      val ctx = context
+      val r = repo()
+      val now = System.currentTimeMillis()
+      // "Hoạt động gần nhất": lần cuối gác cổng nhận sự kiện, hoặc dòng nhật ký mới nhất nếu tiến trình
+      // vừa khởi động lại (chưa có sự kiện nào trong bộ nhớ).
+      val last = listOfNotNull(GatekeeperService.lastEventAtMs, r.lastLogAt()).maxOrNull()
+      val next = ReminderPlanner.nextAfter(r.getSettings().reminderTimes, now, TimeZone.getDefault())
+      mapOf(
+        "enabled" to GatekeeperService.isEnabled(ctx),
+        "lastEventAt" to last?.toDouble(),
+        "nextReminderAt" to next?.atMs?.toDouble(),
+      )
+    }
+
+    // Dòng mới nhất trước. limit mặc định 500 (cũng là số dòng tối đa được giữ).
+    AsyncFunction("getGatekeeperLog") { limit: Int? ->
+      repo().getLog(limit ?: 500).map {
+        mapOf(
+          "atMs" to it.atMs.toDouble(),
+          "type" to it.type,
+          "package" to it.packageName,
+          "detail" to it.detail,
+        )
+      }
+    }
+
+    AsyncFunction("clearGatekeeperLog") {
+      repo().clearLog()
+    }
   }
 
   // ----- Hàm phụ -----
 
   private fun repo() = LockinRepository.get(context)
+
+  private fun appInfoIntent() =
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+
+  private fun notificationSettingsIntent(): Intent =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    } else {
+      appInfoIntent()
+    }
+
+  /**
+   * Pin: nếu LockIn còn bị tối ưu pin thì hiện hộp thoại của Android "Cho phép chạy nền?" (bấm Cho phép
+   * là xong). Đã "Không hạn chế" rồi thì mở trang thông tin app (có mục Pin) để người dùng xem lại.
+   * SuppressLint: Play Store hạn chế hộp thoại này, nhưng LockIn không lên Play Store.
+   */
+  @SuppressLint("BatteryLife")
+  private fun batteryIntent(): Intent {
+    val pm = context.getSystemService(PowerManager::class.java)
+    return if (pm.isIgnoringBatteryOptimizations(context.packageName)) {
+      appInfoIntent()
+    } else {
+      Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+    }
+  }
 
   /**
    * Mở một trang Cài đặt. Nếu đang có màn hình LockIn thì mở "từ" màn hình đó (nút Back sẽ quay về

@@ -5,6 +5,8 @@ export type {
   AppType,
   BuildInfo,
   DayLog,
+  GatekeeperLogEntry,
+  GatekeeperStatus,
   InstalledApp,
   PermissionStatus,
   Settings,

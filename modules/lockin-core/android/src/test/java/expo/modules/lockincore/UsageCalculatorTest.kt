@@ -184,4 +184,47 @@ class UsageCalculatorTest {
     assertEquals(0L, r.totalMs)
     assertEquals(0L, r.perAppMs[study])
   }
+
+  // ---------- foregroundPackage: app nào đang ở trên màn hình (gác cổng dùng) ----------
+
+  private val dialog = "com.google.android.permissioncontroller" // lớp phủ: hộp thoại xin quyền
+  private val launcher = "com.google.android.apps.nexuslauncher"
+
+  @Test
+  fun `app tren man hinh la app duoc mo len gan nhat`() {
+    val events = listOf(resumed(t0, study), paused(t0 + min, study), resumed(t0 + min, other))
+    assertEquals(other, UsageCalculator.foregroundPackage(events, setOf(dialog)))
+  }
+
+  @Test
+  fun `hop thoai xin quyen nam tren YouTube thi van tinh la YouTube`() {
+    // YouTube mở → bị màn khóa che → YouTube tự mở lại màn chính → hiện hộp thoại xin quyền.
+    val events = listOf(
+      resumed(t0, other, "Shell"),
+      paused(t0 + 1 * sec, other, "Shell"),
+      resumed(t0 + 1 * sec, "com.finalstyle.lockin", "LockActivity"),
+      paused(t0 + 3 * sec, "com.finalstyle.lockin", "LockActivity"),
+      resumed(t0 + 3 * sec, other, "InternalMainActivity"),
+      paused(t0 + 8 * sec, other, "InternalMainActivity"),
+      resumed(t0 + 8 * sec, dialog, "GrantPermissionsActivity"),
+    )
+    assertEquals(other, UsageCalculator.foregroundPackage(events, setOf(dialog)))
+  }
+
+  @Test
+  fun `ve man hinh chinh thi app tren man hinh la launcher`() {
+    val events = listOf(resumed(t0, other), paused(t0 + min, other), resumed(t0 + min, launcher))
+    assertEquals(launcher, UsageCalculator.foregroundPackage(events, emptySet()))
+  }
+
+  @Test
+  fun `tat man hinh thi khong con app nao tren man hinh`() {
+    val events = listOf(resumed(t0, other), screenOff(t0 + min))
+    assertEquals(null, UsageCalculator.foregroundPackage(events, emptySet()))
+  }
+
+  @Test
+  fun `khong co su kien nao thi khong biet`() {
+    assertEquals(null, UsageCalculator.foregroundPackage(emptyList(), emptySet()))
+  }
 }

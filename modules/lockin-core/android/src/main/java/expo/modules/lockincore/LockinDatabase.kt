@@ -16,6 +16,9 @@ import android.util.Log
  * Phiên bản cấu trúc (schema) được Android lưu trong `PRAGMA user_version`. Muốn đổi cấu trúc:
  * tăng VERSION và viết code chuyển đổi trong onUpgrade (quy tắc 7), KHÔNG sửa SCHEMA_V1.
  */
+/** Một dòng nhật ký gác cổng (DESIGN 5.10). */
+internal data class LogRow(val atMs: Long, val type: String, val packageName: String?, val detail: String?)
+
 internal class LockinDatabase private constructor(context: Context) :
   SQLiteOpenHelper(context, DB_NAME, null, VERSION) {
 
@@ -124,17 +127,14 @@ internal class LockinDatabase private constructor(context: Context) :
   fun rules(): List<AppRule> =
     readableDatabase.rawQuery("SELECT * FROM app_rule ORDER BY type, label", null).use { c ->
       val out = ArrayList<AppRule>()
-      while (c.moveToNext()) {
-        val limitIdx = c.getColumnIndexOrThrow("daily_limit_min")
-        out += AppRule(
-          packageName = c.str("package_name"),
-          label = c.str("label"),
-          type = c.str("type"),
-          lockUntilKpi = c.int("lock_until_kpi") == 1,
-          dailyLimitMin = if (c.isNull(limitIdx)) null else c.getInt(limitIdx),
-        )
-      }
+      while (c.moveToNext()) out += c.toAppRule()
       out
+    }
+
+  /** Quy tắc của MỘT app, hoặc null nếu app là "Bình thường". Gác cổng gọi hàm này mỗi lần chuyển app. */
+  fun rule(packageName: String): AppRule? =
+    readableDatabase.rawQuery("SELECT * FROM app_rule WHERE package_name = ?", arrayOf(packageName)).use { c ->
+      if (c.moveToFirst()) c.toAppRule() else null
     }
 
   /** Package name của các app bắt buộc (app học). */
@@ -173,6 +173,14 @@ internal class LockinDatabase private constructor(context: Context) :
     }
   }
 
+  // ===================== Mở khẩn cấp (emergency_unlock) =====================
+
+  /** Hạn của phiên mở khẩn cấp cho app này (mili giây), hoặc null nếu không có. Phase 5 mới ghi bảng này. */
+  fun emergencyUntil(packageName: String): Long? =
+    readableDatabase.rawQuery(
+      "SELECT until_ms FROM emergency_unlock WHERE package_name = ?", arrayOf(packageName),
+    ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+
   // ===================== Nhật ký gác cổng (gatekeeper_log) =====================
 
   /** Ghi một dòng nhật ký (DESIGN 5.10), rồi xóa bớt để chỉ giữ 500 dòng mới nhất. */
@@ -190,10 +198,50 @@ internal class LockinDatabase private constructor(context: Context) :
     )
   }
 
+  /** Các dòng nhật ký mới nhất trước, tối đa [limit] dòng (màn Nhật ký gác cổng). */
+  fun logs(limit: Int): List<LogRow> =
+    readableDatabase.rawQuery(
+      "SELECT at_ms, type, package, detail FROM gatekeeper_log ORDER BY id DESC LIMIT ?",
+      arrayOf(limit.toString()),
+    ).use { c ->
+      val out = ArrayList<LogRow>()
+      while (c.moveToNext()) {
+        out += LogRow(
+          atMs = c.getLong(0),
+          type = c.getString(1),
+          packageName = if (c.isNull(2)) null else c.getString(2),
+          detail = if (c.isNull(3)) null else c.getString(3),
+        )
+      }
+      out
+    }
+
+  /** Thời điểm của dòng nhật ký mới nhất, hoặc null nếu nhật ký trống. */
+  fun latestLogAt(): Long? =
+    readableDatabase.rawQuery("SELECT MAX(at_ms) FROM gatekeeper_log", null).use { c ->
+      if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+    }
+
+  /** Xóa toàn bộ nhật ký gác cổng (nút "Xóa nhật ký"). Không đụng tới Sổ ngày hay quy tắc. */
+  fun clearLog() {
+    writableDatabase.delete("gatekeeper_log", null, null)
+  }
+
   // ===================== Hàm phụ =====================
 
   private fun Cursor.str(col: String): String = getString(getColumnIndexOrThrow(col))
   private fun Cursor.int(col: String): Int = getInt(getColumnIndexOrThrow(col))
+
+  private fun Cursor.toAppRule(): AppRule {
+    val limitIdx = getColumnIndexOrThrow("daily_limit_min")
+    return AppRule(
+      packageName = str("package_name"),
+      label = str("label"),
+      type = str("type"),
+      lockUntilKpi = int("lock_until_kpi") == 1,
+      dailyLimitMin = if (isNull(limitIdx)) null else getInt(limitIdx),
+    )
+  }
 
   private fun Cursor.toDayRow() = DayRow(
     date = str("date"),

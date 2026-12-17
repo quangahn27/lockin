@@ -4,6 +4,8 @@ import type {
   AppRule,
   BuildInfo,
   DayLog,
+  GatekeeperLogEntry,
+  GatekeeperStatus,
   InstalledApp,
   PermissionStatus,
   Settings,
@@ -32,6 +34,16 @@ declare class LockinCoreModule extends NativeModule<{}> {
   getToday(): Promise<Today>;
   /** Các ngày từ `from` đến `to` (dạng YYYY-MM-DD, tính cả 2 đầu), xếp theo ngày tăng dần. */
   getHistory(from: string, to: string): Promise<DayLog[]>;
+
+  // Nhắc nhở
+  /** Gửi thông báo thử ngay. Trả về false nếu thông báo của LockIn đang bị tắt. */
+  sendTestNotification(): Promise<boolean>;
+
+  // Nhật ký gác cổng (DESIGN 5.10)
+  getGatekeeperStatus(): Promise<GatekeeperStatus>;
+  /** Dòng mới nhất trước, tối đa `limit` dòng (mặc định 500). */
+  getGatekeeperLog(limit?: number): Promise<GatekeeperLogEntry[]>;
+  clearGatekeeperLog(): Promise<void>;
 }
 
 export default requireNativeModule<LockinCoreModule>('LockinCore');

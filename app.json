@@ -10,7 +10,8 @@
     "backgroundColor": "#000000",
     "android": {
       "package": "com.finalstyle.lockin",
-      "versionCode": 2,
+      "versionCode": 3,
+      "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW"],
       "adaptiveIcon": {
         "backgroundColor": "#000000",
         "foregroundImage": "./assets/android-icon-foreground.png",

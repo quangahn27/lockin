@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FlatList, Image, KeyboardAvoidingView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Image, KeyboardAvoidingView, Pressable, SectionList, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { GuardNote } from '../../components/GuardNote';
@@ -14,14 +14,32 @@ import { COLORS } from '../../lib/theme';
 // Mỗi app là Thường / Bắt buộc / Bị giới hạn. Mọi thay đổi LƯU NGAY và hiện "Đã lưu ✓ ..." ở cuối màn hình
 // (ghi nhận ở mốc A: trước đây không có dấu hiệu đã lưu nên tưởng chưa lưu).
 // Bản 6 (DESIGN 5.12): chưa đủ mục tiêu thì các lựa chọn NỚI LUẬT bị làm mờ, chạm vào thì báo lý do.
+// Bản 7 (DESIGN 8, quyết định #32): bộ lọc "Đang áp dụng / Tất cả app", chia nhóm, mỗi app là một dòng gọn,
+// chạm vào mới mở phần chỉnh (mỗi lúc một app).
 
 const KIND_TEXT: Record<Kind, string> = { NORMAL: 'Thường', MANDATORY: 'Bắt buộc', RESTRICTED: 'Giới hạn' };
 const KIND_OPTIONS = (['NORMAL', 'MANDATORY', 'RESTRICTED'] as Kind[]).map((k) => ({ value: k, text: KIND_TEXT[k] }));
+
+type Filter = 'ACTIVE' | 'ALL';
+
+/** Một dòng tóm tắt quy tắc của app, hiện dưới tên app khi dòng đang đóng. */
+function summaryOf(rule: AppRule | undefined): string {
+  if (!rule) return 'Thường: không theo dõi';
+  if (rule.type === 'MANDATORY') return 'Tính là thời gian học';
+  const parts = [rule.lockUntilKpi ? 'Khóa đến khi đủ mục tiêu' : 'Không khóa theo mục tiêu'];
+  parts.push(rule.dailyLimitMin ? `${rule.dailyLimitMin} phút/ngày` : 'không hạn mức');
+  return parts.join(' · ');
+}
 
 export default function RulesScreen() {
   const { rules, settings, saveRules, accent, showToast, guard, warnLocked } = useLockin();
   const [apps, setApps] = useState<InstalledApp[] | null>(null);
   const [query, setQuery] = useState('');
+  // Bộ lọc: chưa chọn thì "Đang áp dụng" nếu đã có quy tắc, chưa có thì "Tất cả app".
+  const [picked, setPicked] = useState<Filter | null>(null);
+  const filter: Filter = picked ?? (rules.length > 0 ? 'ACTIVE' : 'ALL');
+  // App đang mở phần chỉnh (mỗi lúc chỉ một app).
+  const [expanded, setExpanded] = useState<string | null>(null);
 
   useEffect(() => {
     LockinCore.getInstalledApps()
@@ -31,17 +49,18 @@ export default function RulesScreen() {
 
   const ruleOf = useMemo(() => new Map(rules.map((r) => [r.packageName, r])), [rules]);
 
-  // App đã có quy tắc lên đầu (Bắt buộc trước, Giới hạn sau), rồi tới các app còn lại.
-  const shown = useMemo(() => {
+  // Chia nhóm: App học / App bị giới hạn / App khác. Đang gõ tìm thì tìm trong TẤT CẢ app.
+  const sections = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const rank = (a: InstalledApp) => {
-      const t = ruleOf.get(a.packageName)?.type;
-      return t === 'MANDATORY' ? 0 : t === 'RESTRICTED' ? 1 : 2;
-    };
-    return (apps ?? [])
-      .filter((a) => !q || a.label.toLowerCase().includes(q) || a.packageName.toLowerCase().includes(q))
-      .sort((a, b) => rank(a) - rank(b));
-  }, [apps, query, ruleOf]);
+    const list = (apps ?? []).filter((a) => !q || a.label.toLowerCase().includes(q) || a.packageName.toLowerCase().includes(q));
+    const of = (t: AppRule['type'] | undefined) => list.filter((a) => ruleOf.get(a.packageName)?.type === t);
+    const out = [
+      { key: 'MANDATORY', title: 'App học', data: of('MANDATORY') },
+      { key: 'RESTRICTED', title: 'App bị giới hạn', data: of('RESTRICTED') },
+    ];
+    if (filter === 'ALL' || q) out.push({ key: 'NORMAL', title: 'App khác', data: of(undefined) });
+    return out.filter((sec) => sec.data.length > 0);
+  }, [apps, query, ruleOf, filter]);
 
   const setKind = (app: InstalledApp, kind: Kind) => {
     const others = rules.filter((r) => r.packageName !== app.packageName);
@@ -69,40 +88,60 @@ export default function RulesScreen() {
       `Đã lưu ✓ ${rule.label}: ${saved}`,
     );
 
-  const mandatoryCount = rules.filter((r) => r.type === 'MANDATORY').length;
-  const restrictedCount = rules.filter((r) => r.type === 'RESTRICTED').length;
-
+  const searching = query.trim() !== '';
   const header = (
     <View>
       <Text style={styles.title}>Quy tắc app</Text>
       <GuardNote guard={guard} />
       <BaseTargetCard key={settings?.baseTargetMin ?? 0} accent={accent} />
+      <Segment
+        options={[
+          { value: 'ACTIVE' as Filter, text: `Đang áp dụng (${rules.length})` },
+          { value: 'ALL' as Filter, text: `Tất cả app${apps ? ` (${apps.length})` : ''}` },
+        ]}
+        value={filter}
+        onChange={setPicked}
+        color={accent}
+        label="Lọc danh sách app"
+      />
       <TextInput
-        style={ui.input}
-        placeholder="Tìm app…"
+        style={[ui.input, styles.search]}
+        placeholder="Tìm app trong tất cả app…"
         placeholderTextColor={COLORS.dim}
         value={query}
         onChangeText={setQuery}
         autoCorrect={false}
         accessibilityLabel="Tìm app"
       />
-      <Text style={[ui.muted, styles.count]}>
-        {apps ? `${shown.length} app · ${mandatoryCount} app học · ${restrictedCount} app bị giới hạn` : 'Đang tải danh sách app…'}
-      </Text>
+      {!apps && <Text style={[ui.muted, styles.count]}>Đang tải danh sách app…</Text>}
+      {apps && sections.length === 0 && (
+        <Text style={[ui.muted, styles.count]}>
+          {searching ? 'Không tìm thấy app nào.' : 'Chưa có quy tắc nào. Chọn “Tất cả app” để đặt app học và app bị giới hạn.'}
+        </Text>
+      )}
+      {apps && !searching && filter === 'ACTIVE' && sections.length > 0 && (
+        <Hint>Chạm vào một app để đổi loại, công tắc hoặc hạn mức. Thêm app mới: chọn “Tất cả app” hoặc gõ tìm.</Hint>
+      )}
     </View>
   );
 
   return (
     <SafeAreaView style={styles.screen} edges={['top']}>
       <KeyboardAvoidingView style={styles.flex} behavior="padding">
-        <FlatList
-          data={shown}
+        <SectionList
+          sections={sections}
           keyExtractor={(a) => a.packageName}
           ListHeaderComponent={header}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.content}
-          // Vẽ lại các dòng khi trạng thái chặn nới luật đổi (học đủ, hết 10 phút hoàn tác).
-          extraData={`${guard.locked}:${guard.missingMin}`}
+          stickySectionHeadersEnabled={false}
+          // Vẽ lại các dòng khi trạng thái chặn nới luật đổi (học đủ, hết 10 phút hoàn tác) hoặc khi mở/đóng một app.
+          extraData={`${guard.locked}:${guard.missingMin}:${expanded}`}
+          renderSectionHeader={({ section }) => (
+            <Text style={styles.sectionHeader}>
+              {section.title} · {section.data.length}
+            </Text>
+          )}
           renderItem={({ item }) => {
             const rule = ruleOf.get(item.packageName);
             return (
@@ -113,6 +152,8 @@ export default function RulesScreen() {
                 rule={rule}
                 accent={accent}
                 guard={guard}
+                open={expanded === item.packageName}
+                onToggle={() => setExpanded(expanded === item.packageName ? null : item.packageName)}
                 onLocked={warnLocked}
                 onKind={(k) => setKind(item, k)}
                 onPatch={(p, saved) => rule && patchRule(rule, p, saved)}
@@ -139,8 +180,9 @@ function BaseTargetCard({ accent }: { accent: string }) {
   const blocked = dirty && guard.locked && saved != null && n < saved;
 
   return (
-    <Card title="Mục tiêu gốc">
+    <Card style={styles.targetCard}>
       <View style={ui.row}>
+        <Text style={[ui.label, styles.targetLabel]}>Mục tiêu gốc</Text>
         <TextInput
           style={[ui.input, ui.flex]}
           keyboardType="number-pad"
@@ -164,15 +206,15 @@ function BaseTargetCard({ accent }: { accent: string }) {
           accessibilityLabel="Lưu mục tiêu gốc"
         />
       </View>
-      <Hint color={!valid ? COLORS.red : dirty ? COLORS.orange : undefined}>
-        {!valid
-          ? 'Nhập số nguyên từ 1 đến 1440.'
-          : blocked
-            ? `Hạ mục tiêu là nới luật: học đủ ${guard.missingMin} phút nữa mới hạ được.`
-            : dirty
-              ? 'Chưa lưu.'
-              : 'Đã lưu ✓ · Đổi thì áp dụng ngay cho hôm nay, phần nợ giữ nguyên.'}
-      </Hint>
+      {(!valid || dirty) && (
+        <Hint color={!valid ? COLORS.red : COLORS.orange}>
+          {!valid
+            ? 'Nhập số nguyên từ 1 đến 1440.'
+            : blocked
+              ? `Hạ mục tiêu là nới luật: học đủ ${guard.missingMin} phút nữa mới hạ được.`
+              : 'Chưa lưu. Đổi thì áp dụng ngay cho hôm nay, phần nợ giữ nguyên.'}
+        </Hint>
+      )}
     </Card>
   );
 }
@@ -182,6 +224,9 @@ function AppRow(props: {
   rule: AppRule | undefined;
   accent: string;
   guard: Guard;
+  /** Đang mở phần chỉnh của app này. */
+  open: boolean;
+  onToggle: () => void;
   /** Chạm vào lựa chọn bị làm mờ (nới luật khi chưa đủ mục tiêu): báo lý do. */
   onLocked: () => void;
   onKind: (k: Kind) => void;
@@ -200,20 +245,31 @@ function AppRow(props: {
   // Tắt "khóa đến khi đủ mục tiêu" là nới luật; bật lên thì được.
   const kpiBlocked = locked && !!rule?.lockUntilKpi;
 
+  const kindColor = kind === 'MANDATORY' ? COLORS.green : COLORS.orange;
+
   return (
-    <View style={[styles.appRow, kind !== 'NORMAL' && { borderColor: kind === 'MANDATORY' ? COLORS.green : COLORS.orange }]}>
-      <View style={ui.row}>
+    <View style={[styles.appRow, kind !== 'NORMAL' && { borderColor: kindColor }]}>
+      <Pressable
+        style={({ pressed }) => [ui.row, pressed && styles.pressed]}
+        onPress={props.onToggle}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: props.open }}
+        accessibilityLabel={`${app.label}, ${KIND_TEXT[kind]}`}
+      >
         <Image source={{ uri: app.iconPath }} style={styles.icon} />
         <View style={ui.flex}>
           <Text style={styles.appLabel} numberOfLines={1}>
             {app.label}
           </Text>
-          <Text style={styles.appPkg} numberOfLines={1}>
-            {app.packageName}
+          <Text style={styles.appSummary} numberOfLines={1}>
+            {props.open ? app.packageName : summaryOf(rule)}
           </Text>
         </View>
-      </View>
+        <Text style={styles.chevron}>{props.open ? '▴' : '▾'}</Text>
+      </Pressable>
 
+      {props.open && (
+        <>
       <Segment
         options={KIND_OPTIONS}
         value={kind}
@@ -280,6 +336,8 @@ function AppRow(props: {
         </View>
       )}
       {rule?.type === 'MANDATORY' && <Hint color={COLORS.green}>Thời gian dùng app này được tính là thời gian học.</Hint>}
+        </>
+      )}
     </View>
   );
 }
@@ -289,7 +347,14 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: 16, paddingBottom: 40 },
   title: { color: COLORS.text, fontSize: 30, fontWeight: '800', marginBottom: 14 },
-  count: { marginTop: 8, marginBottom: 8 },
+  count: { marginTop: 10, marginBottom: 8 },
+  targetCard: { paddingVertical: 12, marginBottom: 12 },
+  targetLabel: { fontWeight: '700' },
+  search: { marginTop: 10 },
+  sectionHeader: { color: COLORS.muted, fontSize: 13, fontWeight: '700', textTransform: 'uppercase', marginTop: 16, marginBottom: 8 },
+  pressed: { opacity: 0.7 },
+  chevron: { color: COLORS.muted, fontSize: 18, width: 20, textAlign: 'center' },
+  appSummary: { color: COLORS.muted, fontSize: 12, marginTop: 2 },
   appRow: {
     backgroundColor: COLORS.card,
     borderRadius: 14,

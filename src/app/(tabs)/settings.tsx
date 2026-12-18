@@ -1,9 +1,9 @@
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { GuardNote } from '../../components/GuardNote';
-import { Button, Card, Hint, Screen, Segment, ui } from '../../components/ui';
+import { Button, Hint, Screen, Section, Segment, ui } from '../../components/ui';
 import { errorText, formatDateTime, normalizeTime } from '../../lib/format';
 import { LockinCore } from '../../lib/native';
 import { allGranted, openPermission, PERMISSIONS } from '../../lib/permissions';
@@ -13,33 +13,110 @@ import { useBackup } from '../../lib/useBackup';
 
 // TAB 4 – CÀI ĐẶT (DESIGN 8): quyền, giờ nhắc, trả nợ, giờ bắt đầu khóa, app học chính, mở khẩn cấp, sao lưu,
 // nhật ký gác cổng. Bản 6 (DESIGN 5.12): chưa đủ mục tiêu thì các lựa chọn NỚI LUẬT bị làm mờ.
+// Bản 7 (DESIGN 8, quyết định #32): mỗi thẻ là một MỤC THU GỌN (Section), đóng thì chỉ hiện một dòng tóm tắt.
+type SectionKey = 'perm' | 'reminder' | 'goal' | 'study' | 'emergency' | 'backup';
+
 export default function SettingsScreen() {
-  const { settings, accent, guard } = useLockin();
+  const { settings, accent, guard, perm, rules, studyApp, today, gate } = useLockin();
   const build = useMemo(() => LockinCore.getBuildInfo(), []);
+  // Mục đang mở (mỗi lúc chỉ một mục). Chưa chọn thì mở mục Quyền nếu còn thiếu quyền, còn lại đóng hết.
+  const [picked, setPicked] = useState<SectionKey | null | undefined>(undefined);
+  const missingPerms = perm ? PERMISSIONS.filter((p) => !perm[p.key]).length : 0;
+  const open = picked === undefined ? (missingPerms > 0 ? 'perm' : null) : picked;
+  const toggle = (k: SectionKey) => setPicked(open === k ? null : k);
+  const sec = (k: SectionKey) => ({ open: open === k, onToggle: () => toggle(k) });
+
+  const hasStudyApp = rules.some((r) => r.type === 'MANDATORY');
 
   return (
     <Screen tabs title="Cài đặt">
-      <PermissionCard />
       <GuardNote guard={guard} />
+      {perm && (
+        <Section
+          title="Quyền"
+          summary={missingPerms === 0 ? `Đủ ${PERMISSIONS.length}/${PERMISSIONS.length} quyền ✓` : `Còn thiếu ${missingPerms} quyền: chạm để xem`}
+          summaryColor={missingPerms === 0 ? COLORS.green : COLORS.red}
+          accent={missingPerms === 0 ? undefined : COLORS.red}
+          {...sec('perm')}
+        >
+          <PermissionCard />
+        </Section>
+      )}
       {settings ? (
         <>
-          <ReminderCard />
-          <GoalCard />
-          <StudyAppCard />
-          <EmergencyCard key={settings.commitmentText} />
+          <Section
+            title="Nhắc nhở học"
+            summary={settings.reminderTimes.length ? [...settings.reminderTimes].sort().join(' · ') : 'Chưa có giờ nhắc nào'}
+            {...sec('reminder')}
+          >
+            <ReminderCard />
+          </Section>
+          <Section
+            title="Mục tiêu và nợ"
+            summary={`${settings.baseTargetMin} phút/ngày · trả nợ ${settings.debtMode ? 'bật' : 'tắt'} · khóa từ ${settings.lockStartTime}`}
+            {...sec('goal')}
+          >
+            <GoalCard />
+          </Section>
+          <Section
+            title="App học chính"
+            summary={hasStudyApp ? (studyApp?.label ?? 'Tự động') : 'Chưa có app học'}
+            summaryColor={hasStudyApp ? undefined : COLORS.orange}
+            {...sec('study')}
+          >
+            <StudyAppCard />
+          </Section>
+          <Section
+            title="Mở khẩn cấp"
+            summary={
+              settings.emergencyPerDay === 0
+                ? 'Đang tắt'
+                : `${settings.emergencyPerDay} lượt/ngày${today ? ` · hôm nay còn ${today.emergencyLeft}` : ''}`
+            }
+            {...sec('emergency')}
+          >
+            <EmergencyCard key={settings.commitmentText} />
+          </Section>
         </>
       ) : (
         <Text style={ui.muted}>Đang đọc cài đặt…</Text>
       )}
-      <BackupCard />
-      <Card>
-        <LinkRow text="Nhật ký gác cổng" onPress={() => router.push('/gatekeeper-log')} />
-      </Card>
-      <Text style={[styles.footer, { color: accent }]}>LockIn</Text>
-      <Text style={styles.footerSmall}>
-        Bản {build.versionName} ({build.versionCode})
-      </Text>
+      <Section title="Sao lưu dữ liệu" summary="Lưu vào Download, chia sẻ, nhập lại" {...sec('backup')}>
+        <BackupCard />
+      </Section>
+      <NavRow
+        title="Nhật ký gác cổng"
+        summary={gate ? (gate.enabled ? 'Gác cổng đang bật ✓' : 'Gác cổng ĐANG TẮT') : undefined}
+        summaryColor={gate ? (gate.enabled ? COLORS.green : COLORS.red) : undefined}
+        onPress={() => router.push('/gatekeeper-log')}
+      />
+      <NavRow title="Hướng dẫn cấp quyền từng bước" onPress={() => router.push('/onboarding')} />
+      <View style={styles.footerBox}>
+        <Image source={require('../../../assets/logo.png')} style={styles.logo} accessibilityIgnoresInvertColors />
+        <Text style={[styles.footer, { color: accent }]}>LockIn</Text>
+        <Text style={styles.footerSmall}>
+          Bản {build.versionName} ({build.versionCode})
+        </Text>
+      </View>
     </Screen>
+  );
+}
+
+/** Một dòng mở sang màn khác (ví dụ Nhật ký gác cổng): cùng kiểu với các mục thu gọn, có dấu ›. */
+function NavRow(props: { title: string; summary?: string; summaryColor?: string; onPress: () => void }) {
+  return (
+    <Pressable
+      style={({ pressed }) => [styles.navRow, pressed && styles.pressed]}
+      onPress={props.onPress}
+      accessibilityRole="button"
+      accessibilityLabel={props.title}
+    >
+      <View style={ui.flex}>
+        <Text style={styles.navTitle}>{props.title}</Text>
+        {props.summary && <Text style={[styles.navSummary, props.summaryColor ? { color: props.summaryColor } : null]}>{props.summary}</Text>}
+      </View>
+      <Text style={styles.navArrow}>›</Text>
+    </Pressable>
   );
 }
 
@@ -48,9 +125,8 @@ export default function SettingsScreen() {
 function PermissionCard() {
   const { perm } = useLockin();
   if (!perm) return null;
-  const ok = allGranted(perm);
   return (
-    <Card title="Quyền" accent={ok ? undefined : COLORS.red}>
+    <>
       {PERMISSIONS.map((p) => {
         const on = perm[p.key];
         return (
@@ -67,8 +143,8 @@ function PermissionCard() {
           </View>
         );
       })}
-      <LinkRow text="Hướng dẫn cấp quyền từng bước" onPress={() => router.push('/onboarding')} />
-    </Card>
+      {allGranted(perm) ? null : <Hint>Không biết bật ở đâu? Xem “Hướng dẫn cấp quyền từng bước” ở cuối trang.</Hint>}
+    </>
   );
 }
 
@@ -87,7 +163,7 @@ function ReminderCard() {
       .catch((e) => showToast(errorText(e), 'error'));
 
   return (
-    <Card title="Nhắc nhở học">
+    <>
       <Hint>Tới giờ mà chưa học đủ thì LockIn gửi thông báo. Đã đủ thì không nhắc. Chạm vào giờ để xóa.</Hint>
       <View style={styles.chips}>
         {times.length === 0 && <Text style={ui.muted}>Chưa có giờ nhắc nào.</Text>}
@@ -132,7 +208,7 @@ function ReminderCard() {
         <Button text="Gửi thông báo thử" kind="dark" small onPress={sendTest} style={ui.flex} />
         <Button text="Chuông / rung" kind="dark" small onPress={() => LockinCore.openSettings('channel')} style={ui.flex} />
       </View>
-    </Card>
+    </>
   );
 }
 
@@ -144,7 +220,7 @@ function GoalCard() {
   // Tắt trả nợ là nới luật; bật lên thì lúc nào cũng được.
   const debtBlocked = guard.locked && settings.debtMode;
   return (
-    <Card title="Mục tiêu và nợ">
+    <>
       <View style={styles.switchRow}>
         <View style={ui.flex}>
           <Text style={ui.label}>Chế độ trả nợ</Text>
@@ -167,7 +243,7 @@ function GoalCard() {
         Mục tiêu gốc hiện tại: {settings.baseTargetMin} phút/ngày (đổi ở tab Quy tắc).
       </Hint>
       <LockStartRow key={settings.lockStartTime} />
-    </Card>
+    </>
   );
 }
 
@@ -235,7 +311,7 @@ function StudyAppCard() {
   const options = [{ pkg: null as string | null, text: 'Tự động (app học đầu tiên)' }, ...mandatory.map((r) => ({ pkg: r.packageName, text: r.label }))];
 
   return (
-    <Card title="App học chính">
+    <>
       <Hint>Mở bằng nút “Mở app học” ở tab Hôm nay, trên màn khóa và trong thông báo nhắc.</Hint>
       {mandatory.length === 0 ? (
         <Text style={[ui.muted, ui.gapTop]}>Chưa có app học. Chọn app “Bắt buộc” ở tab Quy tắc.</Text>
@@ -258,7 +334,7 @@ function StudyAppCard() {
         })
       )}
       {studyApp && <Hint>Đang dùng: {studyApp.label}</Hint>}
-    </Card>
+    </>
   );
 }
 
@@ -276,7 +352,7 @@ function EmergencyCard() {
   const commitBlocked = dirty && guard.locked;
 
   return (
-    <Card title="Mở khẩn cấp">
+    <>
       <Hint>
         Trên màn khóa có nút mở app đang bị chặn trong {settings.emergencyMinutes} phút. Muốn mở phải gõ lại đúng câu cam kết.
       </Hint>
@@ -327,7 +403,7 @@ function EmergencyCard() {
               ? 'Chưa lưu.'
               : 'Đã lưu ✓'}
       </Hint>
-    </Card>
+    </>
   );
 }
 
@@ -337,7 +413,7 @@ function BackupCard() {
   const { accent } = useLockin();
   const { busy, save, share, importFromFile } = useBackup();
   return (
-    <Card title="Sao lưu dữ liệu">
+    <>
       <Hint>
         Gỡ app là mất hết dữ liệu. Hãy xuất file sao lưu (Sổ ngày, quy tắc app, cài đặt) trước khi gỡ hoặc đổi máy.
       </Hint>
@@ -346,16 +422,7 @@ function BackupCard() {
       <Button text="Chia sẻ file sao lưu (Drive, Quick Share…)" kind="dark" onPress={share} disabled={busy} style={styles.gap8} />
       <Button text="Nhập từ file sao lưu…" kind="danger" onPress={importFromFile} disabled={busy} style={styles.gap8} />
       <Hint>Nhập sẽ THAY TOÀN BỘ dữ liệu hiện tại. Nhật ký gác cổng không nằm trong file sao lưu.</Hint>
-    </Card>
-  );
-}
-
-function LinkRow(props: { text: string; onPress: () => void }) {
-  return (
-    <Pressable style={styles.linkRow} onPress={props.onPress} accessibilityRole="button" accessibilityLabel={props.text}>
-      <Text style={ui.label}>{props.text}</Text>
-      <Text style={ui.muted}>›</Text>
-    </Pressable>
+    </>
   );
 }
 
@@ -371,7 +438,13 @@ const styles = StyleSheet.create({
   gap8: { marginTop: 8 },
   lockStart: { marginTop: 16, paddingTop: 12, borderTopWidth: 1, borderTopColor: COLORS.border },
   dim: { opacity: 0.35 },
-  linkRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10 },
-  footer: { textAlign: 'center', fontSize: 18, fontWeight: '800', marginTop: 10 },
+  navRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: COLORS.card, borderRadius: 16, paddingHorizontal: 16, paddingVertical: 14, marginBottom: 10 },
+  navTitle: { color: COLORS.text, fontSize: 17, fontWeight: '700' },
+  navSummary: { color: COLORS.muted, fontSize: 13, marginTop: 3 },
+  navArrow: { color: COLORS.muted, fontSize: 24, width: 22, textAlign: 'center' },
+  pressed: { opacity: 0.7 },
+  footerBox: { alignItems: 'center', marginTop: 18 },
+  logo: { width: 72, height: 72 },
+  footer: { textAlign: 'center', fontSize: 18, fontWeight: '800', marginTop: 6 },
   footerSmall: { textAlign: 'center', color: COLORS.dim, fontSize: 12, marginTop: 2 },
 });

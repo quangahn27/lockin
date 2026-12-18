@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
 
 import { Button, Card, Hint, Screen, ui } from '../components/ui';
 import { LockinCore, type PermissionStatus } from '../lib/native';
@@ -86,7 +86,7 @@ export default function OnboardingScreen() {
   const allOk = perm ? allGranted(perm) : false;
 
   return (
-    <Screen title="Cấp quyền">
+    <Screen title="Cấp quyền" right={<Image source={require('../../assets/logo.png')} style={styles.logo} />}>
       <Text style={styles.intro}>
         LockIn cần vài quyền để khóa app và nhắc học cả khi bạn không mở LockIn. Làm lần lượt từng bước; xong bước nào sẽ
         hiện ✓.
@@ -139,6 +139,7 @@ export default function OnboardingScreen() {
 }
 
 const styles = StyleSheet.create({
+  logo: { width: 48, height: 48 },
   intro: { color: COLORS.textSoft, fontSize: 15, marginBottom: 14, lineHeight: 21 },
   doneCard: { opacity: 0.75 },
   badge: { width: 28, height: 28, borderRadius: 14, backgroundColor: '#2A2A2A', alignItems: 'center', justifyContent: 'center' },

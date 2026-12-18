@@ -46,6 +46,53 @@ export function Card(props: { children: ReactNode; title?: string; style?: Style
   );
 }
 
+/**
+ * Mục THU GỌN ĐƯỢC (bản 7, DESIGN 8): đóng thì chỉ hiện tên + một dòng tóm tắt, chạm để mở phần chỉnh.
+ * Màn hình cha giữ "mục nào đang mở" để mỗi lúc chỉ mở một mục, nhờ vậy Tab Cài đặt không còn dài.
+ */
+export function Section(props: {
+  title: string;
+  summary?: string;
+  /** Màu dòng tóm tắt, ví dụ đỏ khi thiếu quyền. */
+  summaryColor?: string;
+  open: boolean;
+  onToggle: () => void;
+  accent?: string;
+  children: ReactNode;
+}) {
+  return (
+    <View style={[styles.card, styles.sectionCard, props.accent ? { borderColor: props.accent, borderWidth: 1 } : null]}>
+      <Pressable
+        style={({ pressed }) => [styles.sectionHead, pressed && styles.pressed]}
+        onPress={props.onToggle}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: props.open }}
+        accessibilityLabel={props.summary ? `${props.title}, ${props.summary}` : props.title}
+      >
+        <View style={styles.flex}>
+          <Text style={styles.sectionTitle}>{props.title}</Text>
+          {props.summary ? (
+            <Text style={[styles.sectionSummary, props.summaryColor ? { color: props.summaryColor } : null]} numberOfLines={1}>
+              {props.summary}
+            </Text>
+          ) : null}
+        </View>
+        <Text style={styles.chevron}>{props.open ? '▴' : '▾'}</Text>
+      </Pressable>
+      {props.open && <View style={styles.sectionBody}>{props.children}</View>}
+    </View>
+  );
+}
+
+/** Nhãn nhỏ có màu, ví dụ "Bắt buộc" / "Giới hạn" ở Tab Quy tắc. */
+export function Badge(props: { text: string; color: string }) {
+  return (
+    <View style={[styles.badge, { borderColor: props.color }]}>
+      <Text style={[styles.badgeText, { color: props.color }]}>{props.text}</Text>
+    </View>
+  );
+}
+
 type ButtonKind = 'primary' | 'dark' | 'danger';
 
 export function Button(props: {
@@ -155,6 +202,14 @@ const styles = StyleSheet.create({
   title: { color: COLORS.text, fontSize: 30, fontWeight: '800' },
   card: { backgroundColor: COLORS.card, borderRadius: 16, padding: 16, marginBottom: 14 },
   cardTitle: { color: COLORS.text, fontSize: 18, fontWeight: '700', marginBottom: 10 },
+  sectionCard: { padding: 0, marginBottom: 10 },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 14 },
+  sectionTitle: { color: COLORS.text, fontSize: 17, fontWeight: '700' },
+  sectionSummary: { color: COLORS.muted, fontSize: 13, marginTop: 3 },
+  sectionBody: { paddingHorizontal: 16, paddingBottom: 16 },
+  chevron: { color: COLORS.muted, fontSize: 20, width: 22, textAlign: 'center' },
+  badge: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
+  badgeText: { fontSize: 12, fontWeight: '700' },
   button: { borderRadius: 14, paddingVertical: 14, paddingHorizontal: 16, alignItems: 'center' },
   buttonText: { fontSize: 16, fontWeight: '700' },
   smallButton: { borderRadius: 10, paddingVertical: 9, paddingHorizontal: 14, alignItems: 'center' },

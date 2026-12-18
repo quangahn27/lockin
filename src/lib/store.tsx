@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState, StyleSheet, Text, View } from 'react-native';
 
 import { errorText } from './format';
+import { guardOf, lockedText, type Guard } from './guard';
 import {
   LockinCore,
   type AppRule,
@@ -21,6 +22,8 @@ const REFRESH_MS = 5000;
 /** Lấy cả Sổ (dữ liệu chỉ ~10–20 KB mỗi năm, DESIGN 5.9). */
 const HISTORY_FROM = '2000-01-01';
 const TOAST_MS = 2200;
+/** Câu báo lỗi thường dài hơn (ví dụ lý do không được nới luật) nên hiện lâu hơn. */
+const TOAST_ERROR_MS = 4500;
 
 type ToastKind = 'ok' | 'error';
 
@@ -38,6 +41,10 @@ type LockinStore = {
   accent: string;
   /** App học chính: app đã chọn (nếu vẫn là app bắt buộc), nếu không thì app bắt buộc đầu tiên. */
   studyApp: AppRule | null;
+  /** Chặn nới luật khi chưa đủ mục tiêu (DESIGN 5.12): giao diện làm mờ các lựa chọn nới luật. */
+  guard: Guard;
+  /** Báo "Học đủ X phút nữa mới đổi được" khi chạm vào lựa chọn bị làm mờ. */
+  warnLocked: () => void;
   lastSync: number | null;
   refresh: () => Promise<void>;
   /** Đọc lại TẤT CẢ (sau khi nhập bản sao lưu). */
@@ -82,7 +89,8 @@ export function LockinProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast((cur) => (cur?.id === toast.id ? null : cur)), TOAST_MS);
+    const ms = toast.kind === 'error' ? TOAST_ERROR_MS : TOAST_MS;
+    const t = setTimeout(() => setToast((cur) => (cur?.id === toast.id ? null : cur)), ms);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -197,6 +205,10 @@ export function LockinProvider({ children }: { children: ReactNode }) {
     return mandatory.find((r) => r.packageName === settings?.primaryStudyApp) ?? mandatory[0] ?? null;
   }, [rules, settings?.primaryStudyApp]);
 
+  // Tính theo giờ của lần đọc gần nhất (mỗi 5 giây), nên hết 10 phút hoàn tác thì tự làm mờ lại.
+  const guard = useMemo(() => guardOf(today, lastSync ?? 0), [today, lastSync]);
+  const warnLocked = useCallback(() => showToast(lockedText(guard.missingMin), 'error'), [guard.missingMin, showToast]);
+
   const value: LockinStore = {
     today,
     days,
@@ -208,6 +220,8 @@ export function LockinProvider({ children }: { children: ReactNode }) {
     status,
     accent: accentOf(status),
     studyApp,
+    guard,
+    warnLocked,
     lastSync,
     refresh,
     reloadAll,

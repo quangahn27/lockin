@@ -170,6 +170,8 @@ class LockinCoreModule : Module() {
         "met" to r.met,
         "emergencyUsed" to r.emergencyUsed,
         "emergencyLeft" to t.emergencyLeft,
+        // Bản 6 (DESIGN 5.12): lần siết luật vừa làm còn được hoàn tác đến lúc nào (null = không có).
+        "undoUntilMs" to t.undoUntilMs?.toDouble(),
       )
     }
 
@@ -371,6 +373,7 @@ private fun AppSettings.toMap() = mapOf(
   "emergencyMinutes" to emergencyMinutes,
   "commitmentText" to commitmentText,
   "primaryStudyApp" to primaryStudyApp,
+  "lockStartTime" to lockStartTime,
 )
 
 /** Lỗi gửi về TypeScript khi app cần mở không có (đã bị gỡ, hoặc không có màn hình chính). */

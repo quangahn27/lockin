@@ -29,6 +29,11 @@ data class AppSettings(
   val commitmentText: String,
   /** null = dùng app bắt buộc đầu tiên. */
   val primaryStudyApp: String?,
+  /**
+   * Giờ bắt đầu khóa "HH:MM" (DESIGN 5.11, bản 6). Từ 00:00 đến trước giờ này, app bị giới hạn mở tự do
+   * và thời gian dùng không tính vào hạn mức. "00:00" = không có giờ tự do.
+   */
+  val lockStartTime: String,
 ) {
   companion object {
     val DEFAULT = AppSettings(
@@ -39,6 +44,7 @@ data class AppSettings(
       emergencyMinutes = 5,
       commitmentText = "Tôi học xong rồi mới giải trí.",
       primaryStudyApp = null,
+      lockStartTime = "09:00",
     )
   }
 }

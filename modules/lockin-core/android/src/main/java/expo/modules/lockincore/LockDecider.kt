@@ -13,6 +13,9 @@ import java.util.TimeZone
  *
  * Bước 1 (bỏ qua LockIn / launcher / System UI / Cài đặt) và bước 2 (chốt sổ) do phần đi dây
  * (GatekeeperService, LockinRepository) làm trước khi gọi lớp này.
+ *
+ * Bản 6 thêm bước 3b, "giờ bắt đầu khóa" (DESIGN 5.11): từ 00:00 đến trước giờ này (mặc định 09:00),
+ * app bị giới hạn mở tự do, và thời gian dùng trong khoảng đó không tính vào hạn mức.
  */
 object LockDecider {
 
@@ -20,6 +23,8 @@ object LockDecider {
   enum class Reason {
     /** App không thuộc nhóm bị giới hạn → cho qua, không ghi nhật ký. */
     NOT_RESTRICTED,
+    /** Chưa tới giờ bắt đầu khóa (DESIGN 5.11) → cho qua. */
+    BEFORE_LOCK_START,
     /** Đang trong thời gian mở khẩn cấp → cho qua. */
     EMERGENCY,
     /** Chưa đủ mục tiêu ngày → khóa. */
@@ -40,10 +45,17 @@ object LockDecider {
     val studiedSec: Long,
     /** Mục tiêu ngày (gốc + nợ), tính bằng phút. */
     val targetMin: Int,
-    /** Thời gian app này đã dùng hôm nay; null nếu không biết (chưa có quyền đọc nhật ký). */
-    val usedMsToday: Long?,
-    /** 24:00 hôm nay (= 00:00 ngày mai). Dùng để hẹn kiểm tra lại lúc sang ngày mới. */
+    /**
+     * Thời gian app này đã dùng hôm nay, TÍNH TỪ GIỜ BẮT ĐẦU KHÓA (không tính từ 00:00, DESIGN 5.11).
+     * null nếu không biết (chưa có quyền đọc nhật ký).
+     */
+    val usedMs: Long?,
+    /** 24:00 hôm nay (= 00:00 ngày mai): lúc này số phút đã dùng app quay về 0. */
     val endOfDayMs: Long,
+    /** Giờ bắt đầu khóa của HÔM NAY (mili giây). Trước mốc này thì app mở tự do. */
+    val lockStartMs: Long,
+    /** Giờ bắt đầu khóa của NGÀY MAI: sau nửa đêm là giờ tự do, nên KPI chỉ cần kiểm tra lại lúc này. */
+    val nextLockStartMs: Long,
   )
 
   sealed class Decision {
@@ -61,6 +73,10 @@ object LockDecider {
     // Bước 3: không thuộc nhóm bị giới hạn → cho qua.
     if (rule == null || rule.type != AppRule.RESTRICTED) return Decision.Allow(Reason.NOT_RESTRICTED, null)
 
+    // Bước 3b: chưa tới giờ bắt đầu khóa → cho qua, hẹn kiểm tra lại ĐÚNG giờ bắt đầu khóa. Nhờ vậy đang
+    // xem TikTok lúc 08:59 thì 09:00 bị khóa (nếu chưa đủ mục tiêu).
+    if (input.nowMs < input.lockStartMs) return Decision.Allow(Reason.BEFORE_LOCK_START, input.lockStartMs)
+
     // Bước 4: đang mở khẩn cấp → cho qua, hẹn kiểm tra lại đúng lúc hết hạn.
     val until = input.emergencyUntilMs
     if (until != null && until > input.nowMs) return Decision.Allow(Reason.EMERGENCY, until)
@@ -70,15 +86,31 @@ object LockDecider {
 
     // Bước 6: có hạn mức và đã dùng hết → khóa. Không biết đã dùng bao lâu thì không khóa vì lý do này.
     val limitMs = rule.dailyLimitMin?.let { it * 60_000L }
-    val used = input.usedMsToday
+    val used = input.usedMs
     if (limitMs != null && used != null && used >= limitMs) return Decision.Block(Reason.LIMIT)
 
     // Bước 7: cho qua, và hẹn kiểm tra lại ở mốc gần nhất trong 2 mốc:
-    //  - lúc hạn mức sẽ hết, nếu người dùng cứ ở lì trong app (DESIGN 5.5 bước 7);
-    //  - 00:00 ngày mai, vì sang ngày mới thì số phút học về 0 nên KPI lại chưa đủ.
-    val limitEnd = if (limitMs != null && used != null) input.nowMs + (limitMs - used) else null
-    val dayEnd = if (rule.lockUntilKpi) input.endOfDayMs else null
-    return Decision.Allow(Reason.OK, listOfNotNull(limitEnd, dayEnd).minOrNull())
+    //  - lúc hạn mức sẽ hết, nếu người dùng cứ ở lì trong app (DESIGN 5.5 bước 7). Mốc này rơi sau nửa đêm
+    //    thì bỏ: sang ngày mới, số phút đã dùng về 0;
+    //  - giờ bắt đầu khóa ngày mai, vì sang ngày mới thì số phút học về 0, và hết giờ tự do là KPI lại
+    //    chưa đủ. Đặt giờ bắt đầu khóa là 00:00 thì mốc này chính là nửa đêm (giống bản 5).
+    val limitEnd = if (limitMs != null && used != null) {
+      (input.nowMs + (limitMs - used)).takeIf { it < input.endOfDayMs }
+    } else {
+      null
+    }
+    val kpiRecheck = if (rule.lockUntilKpi) input.nextLockStartMs else null
+    return Decision.Allow(Reason.OK, listOfNotNull(limitEnd, kpiRecheck).minOrNull())
+  }
+
+  /**
+   * Giờ bắt đầu khóa [lockStartTime] ("HH:MM") của ngày chứa [nowMs] và của ngày hôm sau, tính bằng mili giây
+   * theo giờ địa phương [tz]. Dùng lịch (ReminderPlanner.atMs) nên đúng cả ở nơi có giờ mùa hè.
+   */
+  fun lockStarts(nowMs: Long, lockStartTime: String, tz: TimeZone): Pair<Long, Long> {
+    val today = LocalDates.dateOf(nowMs, tz)
+    return ReminderPlanner.atMs(today, lockStartTime, tz) to
+      ReminderPlanner.atMs(LocalDates.next(today), lockStartTime, tz)
   }
 
   /** Đã đủ mục tiêu ngày chưa (DESIGN 5.9: đạt khi studiedSec ≥ targetMin × 60). */
@@ -96,9 +128,10 @@ object LockDecider {
    */
   fun describe(decision: Decision, input: Input, tz: TimeZone): String {
     val studied = "đã học ${input.studiedSec / 60}/${input.targetMin} phút"
-    val used = input.usedMsToday?.let { u -> input.rule?.dailyLimitMin?.let { "đã dùng ${u / 60_000}/$it phút" } }
+    val used = input.usedMs?.let { u -> input.rule?.dailyLimitMin?.let { "đã dùng ${u / 60_000}/$it phút" } }
     return when (decision.reason) {
       Reason.NOT_RESTRICTED -> "không bị giới hạn"
+      Reason.BEFORE_LOCK_START -> "trước ${hhmm(input.lockStartMs, tz)}: chưa khóa"
       Reason.EMERGENCY -> "EMERGENCY: mở khẩn cấp đến ${hhmm(input.emergencyUntilMs ?: 0, tz)}"
       Reason.KPI -> "KPI: $studied"
       Reason.LIMIT -> "LIMIT: $used"

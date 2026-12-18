@@ -25,10 +25,16 @@ declare class LockinCoreModule extends NativeModule<{}> {
   // App và quy tắc
   getInstalledApps(): Promise<InstalledApp[]>;
   getRules(): Promise<AppRule[]>;
-  /** Thay TOÀN BỘ danh sách quy tắc; app không có trong danh sách trở về "Bình thường". */
+  /**
+   * Thay TOÀN BỘ danh sách quy tắc; app không có trong danh sách trở về "Bình thường".
+   * Bản 6: chưa đủ mục tiêu hôm nay mà nới luật (ví dụ bỏ giới hạn TikTok) thì báo lỗi (DESIGN 5.12).
+   */
   saveRules(rules: AppRule[]): Promise<void>;
   getSettings(): Promise<Settings>;
-  /** Chỉ gửi các mục muốn đổi. Đổi mục tiêu gốc áp dụng ngay hôm nay; đổi trả nợ có hiệu lực từ ngày mai. */
+  /**
+   * Chỉ gửi các mục muốn đổi. Đổi mục tiêu gốc áp dụng ngay hôm nay; đổi trả nợ có hiệu lực từ ngày mai.
+   * Bản 6: chưa đủ mục tiêu hôm nay mà nới luật (hạ mục tiêu, dời giờ bắt đầu khóa muộn hơn...) thì báo lỗi.
+   */
   saveSettings(patch: Partial<Settings>): Promise<void>;
 
   // Dữ liệu ngày (mọi hàm đều chốt sổ trước khi trả kết quả)
@@ -60,7 +66,10 @@ declare class LockinCoreModule extends NativeModule<{}> {
   exportData(): Promise<string>;
   /** Xuất rồi lưu thành file trong Download/LockIn. Trả về đường dẫn, ví dụ "Download/LockIn/lockin-backup-....json". */
   saveBackupToDownloads(fileName: string): Promise<string>;
-  /** Kiểm tra rồi thay TOÀN BỘ dữ liệu bằng bản sao lưu. Sai một chỗ là báo lỗi, dữ liệu giữ nguyên. */
+  /**
+   * Kiểm tra rồi thay TOÀN BỘ dữ liệu bằng bản sao lưu. Sai một chỗ là báo lỗi, dữ liệu giữ nguyên.
+   * Bản 6: chưa đủ mục tiêu hôm nay thì chỉ nhập được khi chưa có app Giới hạn nào (DESIGN 5.12).
+   */
   importData(json: string): Promise<void>;
 }
 

@@ -10,7 +10,8 @@ import java.util.TimeZone
 /**
  * Unit test cho LockDecider: quyết định khóa hay cho qua (DESIGN 5.5, bước 3 → 7).
  *
- * Bối cảnh chung: "bây giờ" là 16/12/2026 20:00 giờ Việt Nam, mục tiêu ngày 30 phút.
+ * Bối cảnh chung: "bây giờ" là 16/12/2026 20:00 giờ Việt Nam, mục tiêu ngày 30 phút,
+ * giờ bắt đầu khóa 09:00 (DESIGN 5.11, mặc định từ bản 6).
  */
 class LockDeciderTest {
 
@@ -19,6 +20,8 @@ class LockDeciderTest {
   private val midnight16 = 1797354000000L          // 16/12/2026 00:00 (+07)
   private val now = midnight16 + 20 * 60 * min      // 20:00
   private val endOfDay = midnight16 + 24 * 60 * min // 17/12 00:00
+  private val lockStart = midnight16 + 9 * 60 * min  // 16/12 09:00
+  private val nextLockStart = endOfDay + 9 * 60 * min // 17/12 09:00
 
   private fun restricted(kpi: Boolean = true, limitMin: Int? = null) =
     AppRule("com.google.android.youtube", "YouTube", AppRule.RESTRICTED, kpi, limitMin)
@@ -29,14 +32,17 @@ class LockDeciderTest {
     targetMin: Int = 30,
     usedMin: Long? = 0,
     emergencyUntil: Long? = null,
+    at: Long = now,
   ) = LockDecider.Input(
     rule = rule,
-    nowMs = now,
+    nowMs = at,
     emergencyUntilMs = emergencyUntil,
     studiedSec = studiedMin * 60,
     targetMin = targetMin,
-    usedMsToday = usedMin?.let { it * min },
+    usedMs = usedMin?.let { it * min },
     endOfDayMs = endOfDay,
+    lockStartMs = lockStart,
+    nextLockStartMs = nextLockStart,
   )
 
   private fun decide(i: LockDecider.Input) = LockDecider.decide(i)
@@ -62,8 +68,9 @@ class LockDeciderTest {
   }
 
   @Test
-  fun `du KPI thi cho qua va hen kiem tra lai luc 00h00 ngay mai`() {
-    assertEquals(Allow(Reason.OK, endOfDay), decide(input(restricted(), studiedMin = 30)))
+  fun `du KPI thi cho qua va hen kiem tra lai luc gio bat dau khoa ngay mai`() {
+    // Bản 5 hẹn 00:00. Bản 6: 00:00 → 09:00 là giờ tự do, nên kiểm tra lại lúc 09:00 sáng mai.
+    assertEquals(Allow(Reason.OK, nextLockStart), decide(input(restricted(), studiedMin = 30)))
   }
 
   @Test
@@ -98,10 +105,17 @@ class LockDeciderTest {
   }
 
   @Test
-  fun `han muc het sau nua dem thi hen kiem tra luc nua dem`() {
-    // 20:00, đã dùng 0/300 phút → hạn mức hết lúc 01:00 ngày mai, nhưng 00:00 đến trước.
+  fun `han muc het sau nua dem thi bo moc do, chi hen luc gio bat dau khoa ngay mai`() {
+    // 20:00, đã dùng 0/300 phút → hạn mức hết lúc 01:00 ngày mai. Nhưng qua 00:00 số phút đã dùng về 0,
+    // nên mốc 01:00 vô nghĩa; chỉ còn mốc KPI là 09:00 sáng mai.
     val d = decide(input(restricted(kpi = true, limitMin = 300), studiedMin = 40, usedMin = 0))
-    assertEquals(Allow(Reason.OK, endOfDay), d)
+    assertEquals(Allow(Reason.OK, nextLockStart), d)
+  }
+
+  @Test
+  fun `chi co han muc, het sau nua dem thi khong can hen kiem tra lai`() {
+    val d = decide(input(restricted(kpi = false, limitMin = 300), usedMin = 0))
+    assertEquals(Allow(Reason.OK, null), d)
   }
 
   @Test
@@ -114,6 +128,46 @@ class LockDeciderTest {
   fun `khong biet da dung bao lau (chua co quyen) thi khong khoa vi LIMIT`() {
     val d = decide(input(restricted(kpi = false, limitMin = 30), usedMin = null))
     assertEquals(Allow(Reason.OK, null), d)
+  }
+
+  // ---------- Bước 3b: giờ bắt đầu khóa (DESIGN 5.11, bản 6) ----------
+
+  @Test
+  fun `truoc gio bat dau khoa thi cho qua du chua hoc, hen kiem tra dung gio bat dau khoa`() {
+    val at8 = midnight16 + 8 * 60 * min
+    assertEquals(Allow(Reason.BEFORE_LOCK_START, lockStart), decide(input(restricted(), studiedMin = 0, at = at8)))
+  }
+
+  @Test
+  fun `thuc khuya qua 00h00 cung la gio tu do`() {
+    val at0030 = midnight16 + 30 * min
+    assertEquals(Allow(Reason.BEFORE_LOCK_START, lockStart), decide(input(restricted(), at = at0030)))
+  }
+
+  @Test
+  fun `truoc gio bat dau khoa thi han muc cung khong khoa`() {
+    val at8 = midnight16 + 8 * 60 * min
+    val d = decide(input(restricted(kpi = false, limitMin = 30), usedMin = 90, at = at8))
+    assertEquals(Allow(Reason.BEFORE_LOCK_START, lockStart), d)
+  }
+
+  @Test
+  fun `dung gio bat dau khoa ma chua du KPI thi khoa`() {
+    assertEquals(Block(Reason.KPI), decide(input(restricted(), studiedMin = 10, at = lockStart)))
+  }
+
+  @Test
+  fun `gio bat dau khoa 00h00 thi giong ban 5, du KPI hen kiem tra luc nua dem`() {
+    val i = input(restricted(), studiedMin = 30).copy(lockStartMs = midnight16, nextLockStartMs = endOfDay)
+    assertEquals(Allow(Reason.OK, endOfDay), decide(i))
+    val early = input(restricted(), studiedMin = 0, at = midnight16 + 30 * min).copy(lockStartMs = midnight16, nextLockStartMs = endOfDay)
+    assertEquals(Block(Reason.KPI), decide(early))
+  }
+
+  @Test
+  fun `tinh gio bat dau khoa hom nay va ngay mai`() {
+    assertEquals(lockStart to nextLockStart, LockDecider.lockStarts(now, "09:00", vn))
+    assertEquals(midnight16 to endOfDay, LockDecider.lockStarts(now, "00:00", vn))
   }
 
   // ---------- Bước 4: mở khẩn cấp ----------
@@ -153,5 +207,8 @@ class LockDeciderTest {
 
     val emergency = input(restricted(), emergencyUntil = now + 5 * min)
     assertEquals("EMERGENCY: mở khẩn cấp đến 20:05", LockDecider.describe(decide(emergency), emergency, vn))
+
+    val early = input(restricted(), at = midnight16 + 7 * 60 * min)
+    assertEquals("trước 09:00: chưa khóa", LockDecider.describe(decide(early), early, vn))
   }
 }

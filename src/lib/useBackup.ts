@@ -6,11 +6,12 @@ import { Alert } from 'react-native';
 
 import { pickBackupText, saveToDownloads, shareBackup } from './backup';
 import { errorText } from './format';
+import { importBlocked } from './guard';
 import { LockinCore } from './native';
 import { useLockin } from './store';
 
 export function useBackup() {
-  const { reloadAll, showToast } = useLockin();
+  const { reloadAll, showToast, today, rules, guard } = useLockin();
   const [busy, setBusy] = useState(false);
 
   const run = async (work: () => Promise<void>) => {
@@ -34,8 +35,16 @@ export function useBackup() {
   const share = () => run(shareBackup);
 
   /** Chọn file → hỏi lại (vì thay TOÀN BỘ dữ liệu) → nhập → đọc lại mọi thứ. */
-  const importFromFile = () =>
-    run(async () => {
+  const importFromFile = () => {
+    // Bản 6 (DESIGN 5.12): báo ngay, không bắt chọn file rồi mới bị Kotlin từ chối.
+    if (importBlocked(today, rules)) {
+      showToast(
+        `Chưa đủ mục tiêu hôm nay (còn thiếu ${guard.missingMin} phút): chưa thể nhập file sao lưu, vì nhập sẽ thay toàn bộ quy tắc app.`,
+        'error',
+      );
+      return;
+    }
+    return run(async () => {
       const text = await pickBackupText();
       if (text == null) return;
       const ok = await new Promise<boolean>((resolve) =>
@@ -54,6 +63,7 @@ export function useBackup() {
       await reloadAll();
       showToast('Đã nhập bản sao lưu ✓');
     });
+  };
 
   return { busy, save, share, importFromFile };
 }

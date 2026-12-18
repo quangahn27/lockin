@@ -33,7 +33,7 @@ export type GatekeeperStatus = {
 /** Một dòng nhật ký gác cổng. */
 export type GatekeeperLogEntry = {
   atMs: number;
-  /** SERVICE_START | SERVICE_STOP | BLOCK | ALLOW | ROLLOVER | REMINDER_SENT | REMINDER_SKIPPED | EMERGENCY | ERROR */
+  /** SERVICE_START | SERVICE_STOP | BLOCK | ALLOW | ROLLOVER | REMINDER_SENT | REMINDER_SKIPPED | EMERGENCY | IMPORT | ERROR */
   type: string;
   package: string | null;
   detail: string | null;
@@ -69,6 +69,11 @@ export type Settings = {
   commitmentText: string;
   /** null = dùng app bắt buộc đầu tiên. */
   primaryStudyApp: string | null;
+  /**
+   * Giờ bắt đầu khóa "HH:MM", mặc định "09:00" (DESIGN 5.11, bản 6). Từ 00:00 đến trước giờ này, app bị giới hạn
+   * mở tự do và thời gian dùng không tính vào hạn mức. "00:00" = không có giờ tự do.
+   */
+  lockStartTime: string;
 };
 
 /** Hôm nay. Nợ, đạt/không đạt và số lần mở khẩn cấp còn lại đều do Kotlin tính ra, không lưu. */
@@ -81,6 +86,11 @@ export type Today = {
   met: boolean;
   emergencyUsed: number;
   emergencyLeft: number;
+  /**
+   * Lần siết luật vừa làm còn được hoàn tác đến lúc này (mili giây), null = không có gì để hoàn tác (DESIGN 5.12).
+   * Trong lúc này, đổi về trạng thái không lỏng hơn trước lần siết thì vẫn được dù chưa đủ mục tiêu.
+   */
+  undoUntilMs: number | null;
 };
 
 /** Một dòng trong Sổ ngày. */

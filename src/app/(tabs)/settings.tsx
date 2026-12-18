@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
+import { GuardNote } from '../../components/GuardNote';
 import { Button, Card, Hint, Screen, Segment, ui } from '../../components/ui';
 import { errorText, formatDateTime, normalizeTime } from '../../lib/format';
 import { LockinCore } from '../../lib/native';
@@ -10,14 +11,16 @@ import { useLockin } from '../../lib/store';
 import { COLORS } from '../../lib/theme';
 import { useBackup } from '../../lib/useBackup';
 
-// TAB 4 – CÀI ĐẶT (DESIGN 8): quyền, giờ nhắc, trả nợ, app học chính, mở khẩn cấp, sao lưu, nhật ký gác cổng.
+// TAB 4 – CÀI ĐẶT (DESIGN 8): quyền, giờ nhắc, trả nợ, giờ bắt đầu khóa, app học chính, mở khẩn cấp, sao lưu,
+// nhật ký gác cổng. Bản 6 (DESIGN 5.12): chưa đủ mục tiêu thì các lựa chọn NỚI LUẬT bị làm mờ.
 export default function SettingsScreen() {
-  const { settings, accent } = useLockin();
+  const { settings, accent, guard } = useLockin();
   const build = useMemo(() => LockinCore.getBuildInfo(), []);
 
   return (
     <Screen tabs title="Cài đặt">
       <PermissionCard />
+      <GuardNote guard={guard} />
       {settings ? (
         <>
           <ReminderCard />
@@ -136,8 +139,10 @@ function ReminderCard() {
 // ===================== Mục tiêu và nợ (DESIGN 5.3) =====================
 
 function GoalCard() {
-  const { settings, saveSettings, accent } = useLockin();
+  const { settings, saveSettings, accent, guard, warnLocked } = useLockin();
   if (!settings) return null;
+  // Tắt trả nợ là nới luật; bật lên thì lúc nào cũng được.
+  const debtBlocked = guard.locked && settings.debtMode;
   return (
     <Card title="Mục tiêu và nợ">
       <View style={styles.switchRow}>
@@ -147,9 +152,12 @@ function GoalCard() {
         </View>
         <Switch
           value={settings.debtMode}
+          // Bị chặn thì không lưu: công tắc tự bật lại vì giá trị vẫn lấy từ Sổ.
           onValueChange={(v) => {
-            saveSettings({ debtMode: v }, `Đã lưu ✓ Trả nợ: ${v ? 'BẬT' : 'TẮT'} (từ ngày mai)`);
+            if (!v && debtBlocked) warnLocked();
+            else saveSettings({ debtMode: v }, `Đã lưu ✓ Trả nợ: ${v ? 'BẬT' : 'TẮT'} (từ ngày mai)`);
           }}
+          style={debtBlocked ? styles.dim : undefined}
           trackColor={{ true: accent, false: '#333' }}
           thumbColor="#FFFFFF"
           accessibilityLabel="Chế độ trả nợ"
@@ -158,7 +166,63 @@ function GoalCard() {
       <Hint>
         Mục tiêu gốc hiện tại: {settings.baseTargetMin} phút/ngày (đổi ở tab Quy tắc).
       </Hint>
+      <LockStartRow key={settings.lockStartTime} />
     </Card>
+  );
+}
+
+/**
+ * Giờ bắt đầu khóa (DESIGN 5.11). Từ 00:00 đến trước giờ này app bị giới hạn mở tự do. Dời muộn hơn là thêm giờ
+ * tự do, tức nới luật (DESIGN 5.12); dời sớm hơn thì lúc nào cũng được.
+ */
+function LockStartRow() {
+  const { settings, saveSettings, accent, guard, warnLocked } = useLockin();
+  const saved = settings?.lockStartTime ?? '09:00';
+  // Lưu xong, dòng này được dựng lại (key ở trên) nên ô nhập hiện đúng giờ đã lưu.
+  const [draft, setDraft] = useState(saved);
+  const time = normalizeTime(draft);
+  const dirty = time !== null && time !== saved;
+  // "HH:MM" so sánh chuỗi cũng là so sánh giờ.
+  const blocked = dirty && guard.locked && time > saved;
+
+  return (
+    <View style={styles.lockStart}>
+      <Text style={ui.label}>Giờ bắt đầu khóa</Text>
+      <View style={[ui.row, styles.gap8]}>
+        <TextInput
+          style={[ui.input, ui.flex]}
+          value={draft}
+          onChangeText={setDraft}
+          placeholder="09:00"
+          placeholderTextColor={COLORS.dim}
+          keyboardType="numbers-and-punctuation"
+          maxLength={5}
+          accessibilityLabel="Giờ bắt đầu khóa"
+        />
+        <Button
+          text="Lưu"
+          small
+          color={accent}
+          disabled={!dirty}
+          dimmed={blocked}
+          onPress={() =>
+            blocked ? warnLocked() : time && saveSettings({ lockStartTime: time }, `Đã lưu ✓ Giờ bắt đầu khóa ${time}`)
+          }
+          accessibilityLabel="Lưu giờ bắt đầu khóa"
+        />
+      </View>
+      <Hint color={draft.trim() !== '' && time === null ? COLORS.red : dirty ? COLORS.orange : undefined}>
+        {draft.trim() !== '' && time === null
+          ? 'Nhập giờ dạng HH:MM, ví dụ 09:00.'
+          : blocked
+            ? `Dời muộn hơn là thêm giờ tự do: học đủ ${guard.missingMin} phút nữa mới dời được.`
+            : dirty
+              ? 'Chưa lưu.'
+              : saved === '00:00'
+                ? 'Không có giờ tự do: app bị giới hạn bị khóa cả ngày.'
+                : `Từ 00:00 đến trước ${saved}, app bị giới hạn mở tự do và không tính hạn mức. Học lúc này vẫn tính vào mục tiêu. Đặt 00:00 nếu không muốn có giờ tự do.`}
+      </Hint>
+    </View>
   );
 }
 
@@ -201,13 +265,15 @@ function StudyAppCard() {
 // ===================== Mở khẩn cấp (DESIGN 5.7) =====================
 
 function EmergencyCard() {
-  const { settings, today, saveSettings, accent } = useLockin();
+  const { settings, today, saveSettings, accent, guard, warnLocked } = useLockin();
   const saved = settings?.commitmentText ?? '';
   // Lưu xong, thẻ được dựng lại (key ở trên) nên ô nhập hiện đúng câu đã lưu.
   const [draft, setDraft] = useState(saved);
   if (!settings) return null;
   const valid = draft.trim() !== '';
   const dirty = valid && draft.trim() !== saved;
+  // Đổi câu cam kết theo hướng nào cũng là nới luật (đổi thành "a" là mở khẩn cấp quá dễ).
+  const commitBlocked = dirty && guard.locked;
 
   return (
     <Card title="Mở khẩn cấp">
@@ -221,6 +287,9 @@ function EmergencyCard() {
         onChange={(n) => saveSettings({ emergencyPerDay: n }, `Đã lưu ✓ Mở khẩn cấp: ${n === 0 ? 'tắt' : `${n} lượt/ngày`}`)}
         color={accent}
         label="Số lượt mở khẩn cấp mỗi ngày"
+        // Tăng số lượt là nới luật; giảm thì lúc nào cũng được.
+        dimmed={guard.locked ? [0, 1, 2].filter((n) => n > settings.emergencyPerDay) : undefined}
+        onDimmedPress={warnLocked}
       />
       {today && (
         <Hint>
@@ -242,12 +311,21 @@ function EmergencyCard() {
           small
           color={accent}
           disabled={!dirty}
-          onPress={() => saveSettings({ commitmentText: draft.trim() }, 'Đã lưu ✓ Câu cam kết')}
+          dimmed={commitBlocked}
+          onPress={() =>
+            commitBlocked ? warnLocked() : saveSettings({ commitmentText: draft.trim() }, 'Đã lưu ✓ Câu cam kết')
+          }
           accessibilityLabel="Lưu câu cam kết"
         />
       </View>
       <Hint color={!valid ? COLORS.red : dirty ? COLORS.orange : undefined}>
-        {!valid ? 'Câu cam kết không được để trống.' : dirty ? 'Chưa lưu.' : 'Đã lưu ✓'}
+        {!valid
+          ? 'Câu cam kết không được để trống.'
+          : commitBlocked
+            ? `Đổi câu cam kết là nới luật: học đủ ${guard.missingMin} phút nữa mới đổi được.`
+            : dirty
+              ? 'Chưa lưu.'
+              : 'Đã lưu ✓'}
       </Hint>
     </Card>
   );
@@ -291,6 +369,8 @@ const styles = StyleSheet.create({
   radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: COLORS.dim, alignItems: 'center', justifyContent: 'center' },
   radioDot: { width: 10, height: 10, borderRadius: 5 },
   gap8: { marginTop: 8 },
+  lockStart: { marginTop: 16, paddingTop: 12, borderTopWidth: 1, borderTopColor: COLORS.border },
+  dim: { opacity: 0.35 },
   linkRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10 },
   footer: { textAlign: 'center', fontSize: 18, fontWeight: '800', marginTop: 10 },
   footerSmall: { textAlign: 'center', color: COLORS.dim, fontSize: 12, marginTop: 2 },

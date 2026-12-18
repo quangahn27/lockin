@@ -54,6 +54,11 @@ export function Button(props: {
   kind?: ButtonKind;
   color?: string;
   disabled?: boolean;
+  /**
+   * Làm mờ giống [disabled] nhưng VẪN chạm được: dùng cho lựa chọn nới luật khi chưa đủ mục tiêu (DESIGN 5.12),
+   * chạm vào thì [onPress] báo lý do thay vì im lặng.
+   */
+  dimmed?: boolean;
   small?: boolean;
   style?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
@@ -66,7 +71,7 @@ export function Button(props: {
       style={({ pressed }) => [
         props.small ? styles.smallButton : styles.button,
         { backgroundColor: bg },
-        props.disabled && styles.disabled,
+        (props.disabled || props.dimmed) && styles.disabled,
         pressed && !props.disabled && styles.pressed,
         props.style,
       ]}
@@ -74,33 +79,44 @@ export function Button(props: {
       onPress={props.onPress}
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel ?? props.text}
-      accessibilityState={{ disabled: !!props.disabled }}
+      accessibilityState={{ disabled: !!props.disabled || !!props.dimmed }}
     >
       <Text style={[props.small ? styles.smallButtonText : styles.buttonText, { color: fg }]}>{props.text}</Text>
     </Pressable>
   );
 }
 
-/** Nút chọn một trong nhiều lựa chọn (ví dụ Thường / Bắt buộc / Giới hạn). */
+/**
+ * Nút chọn một trong nhiều lựa chọn (ví dụ Thường / Bắt buộc / Giới hạn).
+ * [dimmed]: các lựa chọn bị làm mờ (nới luật khi chưa đủ mục tiêu, DESIGN 5.12); chạm vào thì gọi [onDimmedPress]
+ * để báo lý do, không đổi gì.
+ */
 export function Segment<T extends string | number>(props: {
   options: { value: T; text: string }[];
   value: T;
   onChange: (v: T) => void;
   color?: string;
   label?: string;
+  dimmed?: T[];
+  onDimmedPress?: (v: T) => void;
 }) {
   return (
     <View style={styles.segment}>
       {props.options.map((o) => {
         const on = o.value === props.value;
+        const dim = !on && (props.dimmed?.includes(o.value) ?? false);
         return (
           <Pressable
             key={String(o.value)}
-            style={[styles.segmentItem, on && { backgroundColor: props.color ?? COLORS.orange }]}
-            onPress={() => !on && props.onChange(o.value)}
+            style={[styles.segmentItem, on && { backgroundColor: props.color ?? COLORS.orange }, dim && styles.disabled]}
+            onPress={() => {
+              if (on) return;
+              if (dim) props.onDimmedPress?.(o.value);
+              else props.onChange(o.value);
+            }}
             accessibilityRole="button"
             accessibilityLabel={props.label ? `${props.label}: ${o.text}` : o.text}
-            accessibilityState={{ selected: on }}
+            accessibilityState={{ selected: on, disabled: dim }}
           >
             <Text style={[styles.segmentText, on && styles.segmentTextOn]}>{o.text}</Text>
           </Pressable>

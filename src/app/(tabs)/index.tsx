@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ProgressRing } from '../../components/charts';
 import { Button, Card, Hint, Screen, ui } from '../../components/ui';
 import { errorText, formatDate, formatDateTime, formatTime, minutesFloor, missingMinutes, weekdayName } from '../../lib/format';
+import { beforeLockStart } from '../../lib/guard';
 import { LockinCore } from '../../lib/native';
 import { hasCritical } from '../../lib/permissions';
 import { currentStreak } from '../../lib/stats';
@@ -45,6 +46,8 @@ export default function TodayScreen() {
   const missing = missingMinutes(today.targetMin, today.studiedSec);
   const progress = today.targetMin > 0 ? today.studiedSec / (today.targetMin * 60) : 1;
   const gateOff = perm ? !hasCritical(perm) : false;
+  // Giờ tự do (DESIGN 5.11): tính theo giờ của lần đọc gần nhất (mỗi 5 giây).
+  const freeTime = settings && lastSync ? beforeLockStart(settings.lockStartTime, minutesNow(new Date(lastSync))) : false;
 
   return (
     <Screen
@@ -87,6 +90,7 @@ export default function TodayScreen() {
           Mục tiêu hôm nay {today.targetMin} phút{today.debtMin > 0 ? ` (gồm ${today.debtMin} phút nợ)` : ''}
         </Text>
         {status === 'late' && <Hint color={COLORS.red}>Đã qua giờ nhắc cuối cùng trong ngày.</Hint>}
+        {freeTime && settings && <Hint>Trước {settings.lockStartTime}: app bị giới hạn chưa khóa.</Hint>}
         <Pressable onPress={sync} style={styles.sync} accessibilityRole="button" accessibilityLabel="Đồng bộ số phút học">
           <Text style={styles.syncText}>
             {syncing ? 'Đang đồng bộ…' : `↻ Đồng bộ${lastSync ? ` · ${formatTime(lastSync)}` : ''}`}

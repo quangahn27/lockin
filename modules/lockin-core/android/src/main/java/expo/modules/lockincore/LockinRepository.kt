@@ -23,8 +23,11 @@ internal class LockinRepository private constructor(context: Context) {
   private val usage = UsageReader(context)
   private val system = SystemPackages.get(context)
 
-  /** Dòng hôm nay + số lần mở khẩn cấp còn lại (tính ra, không lưu). */
-  data class TodayView(val row: DayRow, val emergencyLeft: Int)
+  /**
+   * Dòng hôm nay + số lần mở khẩn cấp còn lại (tính ra, không lưu) + lần siết luật vừa làm còn được hoàn tác
+   * đến lúc nào (DESIGN 5.12; null = không có gì để hoàn tác).
+   */
+  data class TodayView(val row: DayRow, val emergencyLeft: Int, val undoUntilMs: Long?)
 
   /**
    * Kết quả kiểm tra của gác cổng cho một app: quyết định của LockDecider, kèm dữ liệu đã dùng để
@@ -53,12 +56,19 @@ internal class LockinRepository private constructor(context: Context) {
   private data class EventsCache(val dayStartMs: Long, val fetchedAtMs: Long, val events: UsageReader.Events)
   private var eventsCache: EventsCache? = null
 
+  /**
+   * Trạng thái luật ngay trước lần siết luật gần nhất, để được HOÀN TÁC trong 10 phút (DESIGN 5.12).
+   * Chỉ giữ trong bộ nhớ: tiến trình LockIn bị Android dọn thì mất quyền hoàn tác (hiếm, chấp nhận).
+   */
+  private var undoSnapshot: ChangePolicy.Snapshot? = null
+
   // ===================== Dữ liệu ngày =====================
 
   fun getToday(nowMs: Long = System.currentTimeMillis()): TodayView = synchronized(LOCK) {
     val settings = readSettings()
     val row = prepareLocked(nowMs, settings)
-    TodayView(row, EmergencyPolicy.left(settings.emergencyPerDay, row, todayOf(nowMs)))
+    val undoUntil = undoSnapshot?.let { it.atMs + ChangePolicy.UNDO_MS }?.takeIf { it > nowMs }
+    TodayView(row, EmergencyPolicy.left(settings.emergencyPerDay, row, todayOf(nowMs)), undoUntil)
   }
 
   fun getHistory(from: String, to: String, nowMs: Long = System.currentTimeMillis()): List<DayRow> =
@@ -163,6 +173,8 @@ internal class LockinRepository private constructor(context: Context) {
     var row = rolloverLocked(nowMs, settings) // bước 2: chốt sổ nếu cần
     val rule = db.rule(packageName)
     val restricted = rule?.type == AppRule.RESTRICTED
+    // Giờ bắt đầu khóa hôm nay và ngày mai (DESIGN 5.11).
+    val (lockStart, nextLockStart) = LockDecider.lockStarts(nowMs, settings.lockStartTime, tz)
 
     // App không bị giới hạn (đa số các lần chuyển app): trả lời ngay, không đọc nhật ký Android.
     var usedMs: Long? = null
@@ -170,9 +182,11 @@ internal class LockinRepository private constructor(context: Context) {
     if (restricted) {
       row = refreshTodayLocked(row, nowMs, maxAgeMs)
       emergencyUntil = db.emergencyUntil(packageName)
-      if (rule?.dailyLimitMin != null) {
+      // Hạn mức chỉ tính thời gian dùng TỪ giờ bắt đầu khóa (trước đó là giờ tự do). Chưa tới giờ đó thì
+      // không cần đọc: LockDecider cho qua ngay ở bước 3b.
+      if (rule?.dailyLimitMin != null && nowMs >= lockStart) {
         usedMs = todayEventsLocked(nowMs, maxAgeMs)?.let { ev ->
-          UsageCalculator.compute(ev.list, setOf(packageName), LocalDates.startOfDayMs(nowMs, tz), nowMs).totalMs
+          UsageCalculator.compute(ev.list, setOf(packageName), lockStart, nowMs).totalMs
         }
       }
     }
@@ -183,8 +197,10 @@ internal class LockinRepository private constructor(context: Context) {
       emergencyUntilMs = emergencyUntil,
       studiedSec = row.studiedSec,
       targetMin = row.targetMin,
-      usedMsToday = usedMs,
+      usedMs = usedMs,
       endOfDayMs = LocalDates.endMs(LocalDates.dateOf(nowMs, tz), tz),
+      lockStartMs = lockStart,
+      nextLockStartMs = nextLockStart,
     )
   }
 
@@ -277,7 +293,15 @@ internal class LockinRepository private constructor(context: Context) {
   fun saveSettings(patch: Map<String, Any?>, nowMs: Long = System.currentTimeMillis()) = synchronized(LOCK) {
     val updates = encodePatch(patch) // kiểm tra hợp lệ TRƯỚC khi ghi bất cứ thứ gì
     // Chốt sổ trước, để dòng hôm nay tồn tại với mục tiêu CŨ, rồi mới đổi.
-    prepareLocked(nowMs, readSettings())
+    val current = readSettings()
+    val row = prepareLocked(nowMs, current)
+    // Bản 6 (DESIGN 5.12): chưa đủ mục tiêu thì không được nới luật. Bị từ chối thì báo lỗi, KHÔNG ghi gì.
+    val rules = db.rules()
+    val snapshot = guardLocked(
+      ChangePolicy.State(current, rules),
+      ChangePolicy.State(parseSettings(db.allSettings() + updates), rules),
+      row, nowMs,
+    )
 
     db.inTransaction {
       db.putSettings(updates)
@@ -289,12 +313,45 @@ internal class LockinRepository private constructor(context: Context) {
         db.updateOpenDay(DayLedger.withNewBase(today, newBase))
       }
     }
+    undoSnapshot = snapshot // chỉ nhớ sau khi đã ghi xong
     // Hẹn lại báo thức nhắc học: việc này do LockinCoreModule làm ngay sau khi lưu (DESIGN 7).
   }
 
+  /**
+   * Hỏi ChangePolicy (DESIGN 5.12): đổi từ [current] sang [proposed] có được không. Bị từ chối thì báo lỗi
+   * (câu tiếng Việt hiện lên giao diện). Được thì trả về trạng thái cần nhớ để hoàn tác, người gọi gán vào
+   * [undoSnapshot] SAU KHI đã ghi Sổ thành công.
+   */
+  private fun guardLocked(
+    current: ChangePolicy.State,
+    proposed: ChangePolicy.State,
+    row: DayRow,
+    nowMs: Long,
+  ): ChangePolicy.Snapshot? {
+    val decision = ChangePolicy.decide(
+      current, proposed,
+      met = metTodayLocked(row, nowMs),
+      missingMin = LockDecider.missingMin(row.studiedSec, row.targetMin),
+      snapshot = undoSnapshot,
+      nowMs = nowMs,
+    )
+    return when (decision) {
+      is ChangePolicy.Decision.Refused -> throw IllegalStateException(decision.message)
+      is ChangePolicy.Decision.Allowed -> decision.snapshot
+    }
+  }
+
+  /**
+   * Hôm nay đã đủ mục tiêu chưa. Dòng mới nhất không phải hôm nay (đồng hồ máy bị lùi, DESIGN 5.4) thì coi như
+   * chưa đủ: không có số liệu của hôm nay để biết.
+   */
+  private fun metTodayLocked(row: DayRow, nowMs: Long): Boolean = row.date == todayOf(nowMs) && row.met
+
   /** Đọc cài đặt từ Sổ; mục nào chưa lưu hoặc bị hỏng thì dùng giá trị mặc định. */
-  private fun readSettings(): AppSettings {
-    val raw = db.allSettings()
+  private fun readSettings(): AppSettings = parseSettings(db.allSettings())
+
+  /** Đổi các dòng của bảng setting ([raw]: tên cột → JSON) thành AppSettings, mục thiếu thì dùng mặc định. */
+  private fun parseSettings(raw: Map<String, String>): AppSettings {
     val d = AppSettings.DEFAULT
     fun value(key: String): Any? = raw[key]?.let { runCatching { JSONTokener(it).nextValue() }.getOrNull() }
     return AppSettings(
@@ -306,6 +363,7 @@ internal class LockinRepository private constructor(context: Context) {
       emergencyMinutes = (value(KEY_EMERGENCY_MINUTES) as? Number)?.toInt() ?: d.emergencyMinutes,
       commitmentText = value(KEY_COMMITMENT) as? String ?: d.commitmentText,
       primaryStudyApp = if (KEY_PRIMARY in raw) value(KEY_PRIMARY) as? String else d.primaryStudyApp,
+      lockStartTime = (value(KEY_LOCK_START) as? String)?.takeIf { TIME_REGEX.matches(it) } ?: d.lockStartTime,
     )
   }
 
@@ -333,6 +391,10 @@ internal class LockinRepository private constructor(context: Context) {
           val text = (v as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: bad(name, "không được để trống")
           out[KEY_COMMITMENT] = JSONObject.quote(text)
         }
+        "lockStartTime" -> {
+          val t = (v as? String)?.takeIf { TIME_REGEX.matches(it) } ?: bad(name, "phải có dạng HH:MM")
+          out[KEY_LOCK_START] = JSONObject.quote(t)
+        }
         "primaryStudyApp" -> out[KEY_PRIMARY] = when (v) {
           null -> "null"
           is String -> JSONObject.quote(v)
@@ -352,8 +414,12 @@ internal class LockinRepository private constructor(context: Context) {
   fun saveRules(rules: List<AppRule>, nowMs: Long = System.currentTimeMillis()) = synchronized(LOCK) {
     checkRules(rules)
     // Chốt sổ hôm qua bằng danh sách app học CŨ trước khi đổi danh sách.
-    prepareLocked(nowMs, readSettings())
+    val settings = readSettings()
+    val row = prepareLocked(nowMs, settings)
+    // Bản 6 (DESIGN 5.12): chưa đủ mục tiêu thì không được nới luật (ví dụ đổi TikTok về "Thường").
+    val snapshot = guardLocked(ChangePolicy.State(settings, db.rules()), ChangePolicy.State(settings, rules), row, nowMs)
     db.replaceRules(rules, nowMs)
+    undoSnapshot = snapshot
   }
 
   /** Kiểm tra danh sách quy tắc (dùng chung cho "Lưu quy tắc" và "Nhập bản sao lưu"). Sai là báo lỗi. */
@@ -394,7 +460,8 @@ internal class LockinRepository private constructor(context: Context) {
           .put("emergencyPerDay", s.emergencyPerDay)
           .put("emergencyMinutes", s.emergencyMinutes)
           .put("commitmentText", s.commitmentText)
-          .put("primaryStudyApp", s.primaryStudyApp ?: JSONObject.NULL),
+          .put("primaryStudyApp", s.primaryStudyApp ?: JSONObject.NULL)
+          .put("lockStartTime", s.lockStartTime),
       )
       .put(
         "appRules",
@@ -432,6 +499,15 @@ internal class LockinRepository private constructor(context: Context) {
    * Sau khi nhập, lần chốt sổ kế tiếp sẽ tự chốt bù các ngày từ lúc xuất file tới hôm nay (DESIGN 5.4).
    */
   fun importJson(text: String, nowMs: Long = System.currentTimeMillis()) = synchronized(LOCK) {
+    // Bản 6 (DESIGN 5.12): nhập thay TOÀN BỘ quy tắc, nên chưa đủ mục tiêu thì chỉ nhập được khi chưa có
+    // app Giới hạn nào (vừa cài lại app). Kiểm tra trước cả khi đọc file.
+    val row = prepareLocked(nowMs, readSettings())
+    ChangePolicy.importRefusal(
+      hasRestricted = db.rules().any { it.type == AppRule.RESTRICTED },
+      met = metTodayLocked(row, nowMs),
+      missingMin = LockDecider.missingMin(row.studiedSec, row.targetMin),
+    )?.let { throw IllegalStateException(it) }
+
     val (rules, settings, days) = try {
       parseBackup(text)
     } catch (e: org.json.JSONException) {
@@ -440,6 +516,7 @@ internal class LockinRepository private constructor(context: Context) {
     }
     db.replaceAll(rules, settings, days, nowMs)
     eventsCache = null
+    undoSnapshot = null // luật đã thay toàn bộ, trạng thái đã nhớ không còn đúng
     db.log("IMPORT", null, "Nhập bản sao lưu: ${days.size} ngày, ${rules.size} quy tắc app", nowMs)
   }
 
@@ -519,6 +596,7 @@ internal class LockinRepository private constructor(context: Context) {
     private const val KEY_EMERGENCY_MINUTES = "emergency_minutes"
     private const val KEY_COMMITMENT = "commitment_text"
     private const val KEY_PRIMARY = "primary_study_app"
+    private const val KEY_LOCK_START = "lock_start_time"
 
     private val TIME_REGEX = Regex("""([01]\d|2[0-3]):[0-5]\d""")
 

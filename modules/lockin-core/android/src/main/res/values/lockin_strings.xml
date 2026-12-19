@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Chữ hiển thị trong Cài đặt → Trợ năng. Tiền tố "lockin_" để không trùng tên với thư viện khác. -->
-<resources>
-  <string name="lockin_gatekeeper_label">LockIn – Gác cổng</string>
-  <string name="lockin_gatekeeper_description">Gác cổng của LockIn: khóa các app bị giới hạn cho đến khi bạn học đủ số phút mỗi ngày. Gác cổng chỉ biết TÊN app đang mở để quyết định khóa hay cho qua, không đọc nội dung màn hình và không gửi dữ liệu đi đâu.</string>
-</resources>

@@ -183,8 +183,19 @@ object UsageCalculator {
    * Tắt màn hình hoặc tắt máy thì coi như không còn app nào trên màn hình.
    * Trả về null nếu không xác định được.
    */
-  fun foregroundPackage(events: List<Event>, overlays: Set<String>): String? {
-    var current: String? = null
+  fun foregroundPackage(events: List<Event>, overlays: Set<String>): String? =
+    advanceForeground(null, events, overlays)
+
+  /**
+   * Giống [foregroundPackage], nhưng bắt đầu từ app [previous] đã biết trước đó (bản 8, DESIGN 5.5).
+   *
+   * Gác cổng bản 8 đọc Nhật ký Android mỗi 0,4 giây, mỗi lần chỉ đọc phần MỚI (chồng lên vài giây trước
+   * cho chắc). Đoạn mới không có sự kiện nào liên quan thì app trên màn hình vẫn là [previous].
+   * Đọc chồng lên đoạn cũ không sao: kết quả chỉ phụ thuộc vào sự kiện liên quan CUỐI CÙNG, nên đọc lại
+   * vài sự kiện cũ theo đúng thứ tự vẫn ra cùng một kết quả.
+   */
+  fun advanceForeground(previous: String?, events: List<Event>, overlays: Set<String>): String? {
+    var current: String? = previous
     for (e in events.sortedBy { it.timeMs }) { // sortedBy giữ nguyên thứ tự các sự kiện cùng thời điểm
       when (e.type) {
         Type.RESUMED -> if (e.packageName != null && e.packageName !in overlays) current = e.packageName

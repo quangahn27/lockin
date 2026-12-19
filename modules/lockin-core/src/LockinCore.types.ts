@@ -7,8 +7,11 @@ export type BuildInfo = { versionName: string; versionCode: number };
 export type PermissionStatus = {
   /** Truy cập dữ liệu sử dụng: để đo thời gian học. */
   usageAccess: boolean;
-  /** Trợ năng (Accessibility): gác cổng đang được bật. */
-  accessibility: boolean;
+  /**
+   * "Hiển thị trên ứng dụng khác": gác cổng mở được màn khóa từ nền (bản 8, thay cho Trợ năng,
+   * vì app ngân hàng / app nhà nước từ chối chạy khi có app bật Trợ năng).
+   */
+  overlay: boolean;
   /** Thông báo được phép hiện (kể cả kênh "Nhắc nhở học" chưa bị tắt). */
   notifications: boolean;
   /** Pin "Không hạn chế" (không bị tối ưu pin). */
@@ -18,12 +21,14 @@ export type PermissionStatus = {
 };
 
 /** Các trang Cài đặt mở được. */
-export type SettingsKind = 'usage' | 'accessibility' | 'notifications' | 'battery' | 'appInfo' | 'channel';
+export type SettingsKind = 'usage' | 'overlay' | 'notifications' | 'battery' | 'appInfo' | 'channel';
 
 /** Trạng thái gác cổng ở đầu màn Nhật ký gác cổng (DESIGN 5.10). Thời điểm tính bằng mili giây. */
 export type GatekeeperStatus = {
-  /** Gác cổng đang bật trong Cài đặt Trợ năng. */
+  /** Gác cổng chạy được: đủ quyền, và dịch vụ đang chạy (hoặc đang cố ý nghỉ, xem idle). */
   enabled: boolean;
+  /** Gác cổng đang nghỉ vì chưa có app bị giới hạn nào (không phải bị tắt). */
+  idle: boolean;
   /** Lần hoạt động gần nhất của gác cổng. */
   lastEventAt: number | null;
   /** Giờ của lần báo thức nhắc học kế tiếp (null = không có giờ nhắc nào). */

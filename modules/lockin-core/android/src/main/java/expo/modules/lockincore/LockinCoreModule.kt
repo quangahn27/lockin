@@ -45,6 +45,8 @@ class LockinCoreModule : Module() {
       try {
         ReminderNotifier.ensureChannel(context)
         ReminderAlarms.reschedule(context)
+        // Bản 8: bật gác cổng (dịch vụ nền). Cũng là lưới an toàn nếu gác cổng bị "Buộc dừng".
+        GatekeeperService.start(context)
       } catch (t: Throwable) {
         Log.e("LockIn", "Lỗi khi hẹn báo thức lúc mở app", t)
       }
@@ -74,7 +76,8 @@ class LockinCoreModule : Module() {
       val ctx = context
       mapOf(
         "usageAccess" to UsageReader(ctx).hasUsageAccess(),
-        "accessibility" to GatekeeperService.isEnabled(ctx),
+        // Bản 8: "Hiển thị trên ứng dụng khác", để gác cổng mở được màn khóa từ nền (thay cho Trợ năng).
+        "overlay" to Settings.canDrawOverlays(ctx),
         // Thông báo: đã cho phép (Android 13+ phải hỏi) và chưa tắt kênh "Nhắc nhở học".
         "notifications" to ReminderNotifier.canPost(ctx),
         // Pin "Không hạn chế": Android/Samsung không "ru ngủ" LockIn (DESIGN 9.2 bước 6).
@@ -93,8 +96,11 @@ class LockinCoreModule : Module() {
           // Một số máy không có trang riêng cho từng app, khi đó mở danh sách chung.
           fallback = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS),
         )
-        // Trang Trợ năng (Accessibility) để bật gác cổng.
-        "accessibility" -> openSettingsPage(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        // Trang "Hiển thị trên ứng dụng khác" của riêng LockIn (bản 8, thay cho trang Trợ năng).
+        "overlay" -> openSettingsPage(
+          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+          fallback = appInfoIntent(),
+        )
         // Trang thông báo của LockIn.
         "notifications" -> openSettingsPage(notificationSettingsIntent(), fallback = appInfoIntent())
         // Trang của riêng kênh "Nhắc nhở học": chỉnh chuông, rung (DESIGN 5.8).
@@ -139,6 +145,8 @@ class LockinCoreModule : Module() {
     // Thay TOÀN BỘ danh sách quy tắc (app không có trong danh sách trở về "Bình thường").
     AsyncFunction("saveRules") { rules: List<AppRuleRecord> ->
       repo().saveRules(rules.map { it.toRule() })
+      // Có thể vừa thêm / bỏ app Giới hạn: báo gác cổng tính lại (bật lên, hoặc tự tắt nếu hết app Giới hạn).
+      GatekeeperService.start(context)
     }
 
     AsyncFunction("getSettings") {
@@ -151,6 +159,8 @@ class LockinCoreModule : Module() {
     AsyncFunction("saveSettings") { patch: Map<String, Any?> ->
       repo().saveSettings(patch)
       ReminderAlarms.reschedule(context)
+      // Mục tiêu hay giờ bắt đầu khóa có thể vừa đổi: gác cổng tính lại lúc nào cần theo dõi.
+      GatekeeperService.start(context)
       // Trả về "không có gì" (Promise<void>). Nếu bỏ dòng này, hàm sẽ trả về mốc vừa hẹn (một đối tượng
       // Kotlin JavaScript không đọc được) và TypeScript nhận lỗi dù cài đặt đã được lưu.
       Unit
@@ -160,6 +170,9 @@ class LockinCoreModule : Module() {
 
     AsyncFunction("getToday") {
       val t = repo().getToday()
+      // Lưới an toàn (bản 8): mỗi lần giao diện đọc "Hôm nay" (mở app, quay lại app) thì bật lại gác cổng
+      // nếu nó đã bị Android dọn. Đang chạy rồi thì chỉ là nhắc nó tính lại, rất nhẹ.
+      GatekeeperService.start(context)
       val r = t.row
       mapOf(
         "date" to r.date,
@@ -239,9 +252,14 @@ class LockinCoreModule : Module() {
       // "Hoạt động gần nhất": lần cuối gác cổng nhận sự kiện, hoặc dòng nhật ký mới nhất nếu tiến trình
       // vừa khởi động lại (chưa có sự kiện nào trong bộ nhớ).
       val last = listOfNotNull(GatekeeperService.lastEventAtMs, r.lastLogAt()).maxOrNull()
+      // Bản 8: gác cổng chạy được khi có đủ 2 quyền (đọc nhật ký, mở màn khóa từ nền) và dịch vụ đang chạy.
+      // Chưa có app Giới hạn thì dịch vụ cố ý nghỉ ("idle"), không phải bị tắt.
+      val idle = !GatekeeperService.running && !r.hasRestricted()
+      val permsOk = UsageReader(ctx).hasUsageAccess() && Settings.canDrawOverlays(ctx)
       val next = ReminderPlanner.nextAfter(r.getSettings().reminderTimes, now, TimeZone.getDefault())
       mapOf(
-        "enabled" to GatekeeperService.isEnabled(ctx),
+        "enabled" to (permsOk && (GatekeeperService.running || idle)),
+        "idle" to idle,
         "lastEventAt" to last?.toDouble(),
         "nextReminderAt" to next?.atMs?.toDouble(),
       )
@@ -280,6 +298,7 @@ class LockinCoreModule : Module() {
     AsyncFunction("importData") { json: String ->
       repo().importJson(json)
       ReminderAlarms.reschedule(context)
+      GatekeeperService.start(context)
       Unit
     }
   }

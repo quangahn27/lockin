@@ -211,4 +211,46 @@ class LockDeciderTest {
     val early = input(restricted(), at = midnight16 + 7 * 60 * min)
     assertEquals("trước 09:00: chưa khóa", LockDecider.describe(decide(early), early, vn))
   }
+
+  // ---------- watchPlan (bản 8): lúc nào gác cổng phải theo dõi ----------
+
+  private val study = AppRule("com.quiz", "OpenQuiz", AppRule.MANDATORY, true, null)
+
+  private fun plan(rules: List<AppRule>, met: Boolean = false, at: Long = now) =
+    LockDecider.watchPlan(rules, met, at, lockStart, nextLockStart)
+
+  @Test
+  fun `khong co app bi gioi han thi gac cong tu tat`() {
+    assertEquals(LockDecider.Watch.Never, plan(emptyList()))
+    assertEquals(LockDecider.Watch.Never, plan(listOf(study)))
+  }
+
+  @Test
+  fun `truoc gio bat dau khoa thi ngu toi gio do`() {
+    val at = midnight16 + 7 * 60 * min // 07:00
+    assertEquals(LockDecider.Watch.At(lockStart), plan(listOf(restricted()), at = at))
+    assertEquals(LockDecider.Watch.At(lockStart), plan(listOf(restricted(limitMin = 30)), at = at))
+  }
+
+  @Test
+  fun `chua du muc tieu thi theo doi`() {
+    assertEquals(LockDecider.Watch.Now, plan(listOf(study, restricted()), met = false))
+  }
+
+  @Test
+  fun `du muc tieu va khong co han muc thi ngu toi gio bat dau khoa ngay mai`() {
+    assertEquals(LockDecider.Watch.At(nextLockStart), plan(listOf(study, restricted()), met = true))
+  }
+
+  @Test
+  fun `co han muc thi luon theo doi ke ca khi du muc tieu`() {
+    assertEquals(LockDecider.Watch.Now, plan(listOf(restricted(kpi = false, limitMin = 30)), met = true))
+    assertEquals(LockDecider.Watch.Now, plan(listOf(restricted(), restricted(kpi = false, limitMin = 30)), met = true))
+  }
+
+  @Test
+  fun `app gioi han khong bat dieu kien nao thi khong can theo doi`() {
+    // Giới hạn nhưng tắt "khóa đến khi đủ mục tiêu" và không có hạn mức: không bao giờ bị khóa.
+    assertEquals(LockDecider.Watch.At(nextLockStart), plan(listOf(restricted(kpi = false)), met = false))
+  }
 }

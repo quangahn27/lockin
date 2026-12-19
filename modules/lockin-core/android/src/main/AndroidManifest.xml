@@ -49,23 +49,31 @@
   -->
   <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+  <!--
+    GÁC CỔNG BẢN 8 (DESIGN 5.5, quyết định #33): dịch vụ nền có thông báo cố định, thay cho Trợ năng.
+    Bỏ Trợ năng vì app ngân hàng / app nhà nước từ chối chạy khi có app ngoài bật Trợ năng.
+    - FOREGROUND_SERVICE (+ loại SPECIAL_USE, Android 14+ bắt buộc khai loại): được chạy nền lâu dài,
+      đổi lại phải luôn có thông báo. Cấp sẵn khi cài, người dùng không phải bật.
+    - SYSTEM_ALERT_WINDOW ("Hiển thị trên ứng dụng khác"): app đang chạy nền chỉ được mở màn hình (màn khóa)
+      nếu có quyền này. Người dùng phải tự bật trong Cài đặt. LockIn KHÔNG vẽ đè lên app nào cả.
+  -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
   <application>
     <!--
-      GÁC CỔNG (DESIGN 5.5): dịch vụ Trợ năng. Chỉ hệ thống mới được kết nối tới dịch vụ này
-      (quyền BIND_ACCESSIBILITY_SERVICE), app khác không gọi vào được.
-      Cấu hình (nghe sự kiện gì, có đọc nội dung màn hình không) nằm ở res/xml/lockin_gatekeeper_config.xml.
+      GÁC CỔNG (DESIGN 5.5, bản 8): dịch vụ nền có thông báo cố định. exported=false: chỉ chính LockIn
+      bật được. Loại "specialUse" vì không thuộc loại có sẵn nào (nhạc, định vị...); dòng property mô tả
+      công dụng (Android yêu cầu với loại này).
     -->
     <service
       android:name="expo.modules.lockincore.GatekeeperService"
-      android:label="@string/lockin_gatekeeper_label"
-      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
-      android:exported="false">
-      <intent-filter>
-        <action android:name="android.accessibilityservice.AccessibilityService" />
-      </intent-filter>
-      <meta-data
-        android:name="android.accessibilityservice"
-        android:resource="@xml/lockin_gatekeeper_config" />
+      android:exported="false"
+      android:foregroundServiceType="specialUse">
+      <property
+        android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="Khóa app bị giới hạn cho tới khi học đủ mục tiêu ngày (app cá nhân, không lên Play Store)" />
     </service>
 
     <!--

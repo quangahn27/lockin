@@ -82,11 +82,15 @@ export default function GatekeeperLogScreen() {
         {status ? (
           <>
             <Text style={[styles.state, { color: status.enabled ? GREEN : RED }]}>
-              {status.enabled ? 'Gác cổng đang BẬT ✓' : 'Gác cổng đã bị TẮT ✗'}
+              {!status.enabled
+                ? 'Gác cổng đã bị TẮT ✗'
+                : status.idle
+                  ? 'Gác cổng đang nghỉ: chưa có app bị giới hạn'
+                  : 'Gác cổng đang BẬT ✓'}
             </Text>
             {!status.enabled && (
-              <Pressable style={styles.button} onPress={() => LockinCore.openSettings('accessibility')}>
-                <Text style={styles.buttonText}>Mở Cài đặt Trợ năng để bật lại</Text>
+              <Pressable style={styles.button} onPress={() => router.push('/onboarding')}>
+                <Text style={styles.buttonText}>Xem quyền còn thiếu</Text>
               </Pressable>
             )}
             <Text style={styles.line}>

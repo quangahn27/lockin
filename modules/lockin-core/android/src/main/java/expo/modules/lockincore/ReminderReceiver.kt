@@ -115,6 +115,9 @@ class ReminderReceiver : BroadcastReceiver() {
         } finally {
           // Dù kiểm tra có lỗi, vẫn hẹn mốc kế tiếp: một lần lỗi không được làm mất mọi lần nhắc sau.
           ReminderAlarms.reschedule(app)
+          // Lưới an toàn (bản 8): báo thức chính xác là lúc Android cho phép bật dịch vụ nền từ nền,
+          // nên nhân tiện bật lại gác cổng nếu nó đã bị dọn.
+          GatekeeperService.start(app)
         }
       }
     } catch (t: Throwable) {
@@ -159,6 +162,9 @@ class BootReceiver : BroadcastReceiver() {
       if (action !in ACTIONS) return
       ReminderAlarms.runAsync(this, context, "hẹn lại báo thức") { app ->
         val next = ReminderAlarms.reschedule(app)
+        // Bản 8: khởi động máy xong / vừa cài bản mới thì bật gác cổng (dịch vụ nền). Gác cổng bản cũ là
+        // Trợ năng nên Android tự bật; dịch vụ nền thì LockIn phải tự bật.
+        GatekeeperService.start(app)
         Log.i("LockIn", "$action → hẹn nhắc kế tiếp: ${next?.let { ReminderAlarms.format(it.atMs) } ?: "không có"}")
       }
     } catch (t: Throwable) {

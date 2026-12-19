@@ -103,6 +103,39 @@ object LockDecider {
     return Decision.Allow(Reason.OK, listOfNotNull(limitEnd, kpiRecheck).minOrNull())
   }
 
+  /** Gác cổng bản 8 có cần đọc Nhật ký Android không (DESIGN 5.5, quyết định #33). */
+  sealed class Watch {
+    /** Cần theo dõi ngay: có thể phải khóa bất cứ lúc nào. */
+    object Now : Watch()
+    /** Chưa cần, ngủ tới [atMs] rồi tính lại. */
+    data class At(val atMs: Long) : Watch()
+    /** Không có app bị giới hạn nào: gác cổng tự tắt cho tới khi quy tắc thay đổi. */
+    object Never : Watch()
+  }
+
+  /**
+   * Lúc nào gác cổng phải theo dõi app đang mở (bản 8). Mục đích: không đọc Nhật ký Android mỗi 0,4 giây
+   * khi chắc chắn không app nào bị khóa, để đỡ tốn pin.
+   *
+   *  - Không có app Giới hạn → [Watch.Never].
+   *  - Trước giờ bắt đầu khóa (5.11) → mọi app mở tự do, ngủ tới giờ đó.
+   *  - Có app nào có hạn mức → luôn theo dõi (hạn mức hết lúc nào cũng được).
+   *  - Có app "khóa đến khi đủ mục tiêu" mà chưa đủ [met] → theo dõi.
+   *  - Còn lại (đã đủ mục tiêu, không có hạn mức) → không app nào bị khóa tới hết ngày; sang ngày mới
+   *    thì tới giờ bắt đầu khóa mới phải khóa lại, nên ngủ tới giờ bắt đầu khóa ngày mai.
+   *
+   * Học thêm chỉ làm số phút TĂNG, nên "đã đủ" không tự quay về "chưa đủ" trong ngày. Chỉ đổi quy tắc hoặc
+   * nâng mục tiêu mới làm thay đổi kết quả, và những lúc đó LockIn gọi gác cổng tính lại ngay.
+   */
+  fun watchPlan(rules: List<AppRule>, met: Boolean, nowMs: Long, lockStartMs: Long, nextLockStartMs: Long): Watch {
+    val restricted = rules.filter { it.type == AppRule.RESTRICTED }
+    if (restricted.isEmpty()) return Watch.Never
+    if (nowMs < lockStartMs) return Watch.At(lockStartMs)
+    if (restricted.any { it.dailyLimitMin != null }) return Watch.Now
+    if (!met && restricted.any { it.lockUntilKpi }) return Watch.Now
+    return Watch.At(nextLockStartMs)
+  }
+
   /**
    * Giờ bắt đầu khóa [lockStartTime] ("HH:MM") của ngày chứa [nowMs] và của ngày hôm sau, tính bằng mili giây
    * theo giờ địa phương [tz]. Dùng lịch (ReminderPlanner.atMs) nên đúng cả ở nơi có giờ mùa hè.

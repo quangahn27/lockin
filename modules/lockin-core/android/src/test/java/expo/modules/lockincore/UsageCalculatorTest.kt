@@ -227,4 +227,39 @@ class UsageCalculatorTest {
   fun `khong co su kien nao thi khong biet`() {
     assertEquals(null, UsageCalculator.foregroundPackage(emptyList(), emptySet()))
   }
+
+  // ---------- advanceForeground (bản 8): đọc từng đoạn nhỏ, nối tiếp kết quả cũ ----------
+
+  @Test
+  fun `doan moi khong co su kien thi van la app cu`() {
+    assertEquals(other, UsageCalculator.advanceForeground(other, emptyList(), emptySet()))
+  }
+
+  @Test
+  fun `doan moi co app moi duoc mo len thi doi sang app do`() {
+    val events = listOf(paused(t0, study), resumed(t0, other))
+    assertEquals(other, UsageCalculator.advanceForeground(study, events, emptySet()))
+  }
+
+  @Test
+  fun `doan moi chi co lop phu thi van la app cu`() {
+    val events = listOf(paused(t0, other), resumed(t0, dialog))
+    assertEquals(other, UsageCalculator.advanceForeground(other, events, setOf(dialog)))
+  }
+
+  @Test
+  fun `doc chong len doan cu van ra dung ket qua`() {
+    // Lần trước đã đọc tới t0 + 2 giây (ra "other"). Lần này đọc từ t0 (chồng 2 giây), có thêm launcher.
+    val first = listOf(resumed(t0, study), paused(t0 + sec, study), resumed(t0 + sec, other))
+    val before = UsageCalculator.advanceForeground(null, first, emptySet())
+    val overlap = first.drop(1) + listOf(paused(t0 + 3 * sec, other), resumed(t0 + 3 * sec, launcher))
+    assertEquals(launcher, UsageCalculator.advanceForeground(before, overlap, emptySet()))
+    // Không có gì mới sau đoạn chồng: giữ nguyên.
+    assertEquals(other, UsageCalculator.advanceForeground(before, first.drop(1), emptySet()))
+  }
+
+  @Test
+  fun `tat man hinh trong doan moi thi khong con app nao`() {
+    assertEquals(null, UsageCalculator.advanceForeground(other, listOf(screenOff(t0)), emptySet()))
+  }
 }

@@ -204,6 +204,19 @@ internal class LockinRepository private constructor(context: Context) {
     )
   }
 
+  /**
+   * Gác cổng bản 8 hỏi: lúc này có cần theo dõi app đang mở không (DESIGN 5.5, luật ở LockDecider.watchPlan).
+   * Không có app Giới hạn thì trả lời ngay, không đọc Nhật ký Android.
+   */
+  fun watchPlan(nowMs: Long, maxAgeMs: Long): LockDecider.Watch = synchronized(LOCK) {
+    val rules = db.rules()
+    if (rules.none { it.type == AppRule.RESTRICTED }) return@synchronized LockDecider.Watch.Never
+    val settings = readSettings()
+    val row = prepareLocked(nowMs, settings, maxAgeMs)
+    val (lockStart, nextLockStart) = LockDecider.lockStarts(nowMs, settings.lockStartTime, TimeZone.getDefault())
+    LockDecider.watchPlan(rules, metTodayLocked(row, nowMs), nowMs, lockStart, nextLockStart)
+  }
+
   // ===================== Mở khẩn cấp (DESIGN 5.7) =====================
 
   /**
@@ -409,6 +422,9 @@ internal class LockinRepository private constructor(context: Context) {
   // ===================== Quy tắc app =====================
 
   fun getRules(): List<AppRule> = synchronized(LOCK) { db.rules() }
+
+  /** Có app nào bị Giới hạn không (gác cổng bản 8 chỉ chạy khi có, DESIGN 5.5). */
+  fun hasRestricted(): Boolean = synchronized(LOCK) { db.rules().any { it.type == AppRule.RESTRICTED } }
 
   /** Thay toàn bộ danh sách quy tắc. App không có trong danh sách sẽ trở về "Bình thường". */
   fun saveRules(rules: List<AppRule>, nowMs: Long = System.currentTimeMillis()) = synchronized(LOCK) {

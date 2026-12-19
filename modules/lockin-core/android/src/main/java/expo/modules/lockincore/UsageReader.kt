@@ -69,10 +69,11 @@ internal class UsageReader(private val context: Context) {
    * đọc Nhật ký Android MỘT lần rồi tính cho nhiều nhóm app (app học, app bị giới hạn).
    * Theo DESIGN 5.2: đọc dư 2 giờ trước đầu khoảng để biết app nào đang mở sẵn lúc nửa đêm.
    * Trả về null khi Android không cho đọc (máy vừa khởi động mà chưa mở khóa lần nào).
+   * [lookbackMs]: gác cổng bản 8 đọc từng đoạn vài giây mỗi 0,4 giây, không cần đọc dư nên truyền 0.
    */
-  fun readEvents(windowStartMs: Long, windowEndMs: Long): Events? {
+  fun readEvents(windowStartMs: Long, windowEndMs: Long, lookbackMs: Long = LOOKBACK_MS): Events? {
     val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-    val raw = usm.queryEvents(windowStartMs - LOOKBACK_MS, windowEndMs) ?: return null
+    val raw = usm.queryEvents(windowStartMs - lookbackMs, windowEndMs) ?: return null
 
     val events = ArrayList<UsageCalculator.Event>()
     var hasData = false

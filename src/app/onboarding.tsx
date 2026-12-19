@@ -28,12 +28,12 @@ const STEPS: Step[] = [
   {
     title: 'Mở khóa “cài đặt bị hạn chế”',
     lines: [
-      'App cài từ file APK bị Android chặn bật 2 quyền ở bước 2 và 3 (công tắc mờ, ghi “Do chế độ Cài đặt hạn chế kiểm soát”).',
+      'App cài từ file APK có thể bị Android chặn bật quyền ở bước 2 và 3 (công tắc mờ, ghi “Do chế độ Cài đặt hạn chế kiểm soát”).',
       'Làm: bấm nút ở bước 2, chạm vào công tắc mờ MỘT lần (Android báo “Cài đặt bị hạn chế”), quay lại đây.',
       'Rồi bấm nút dưới → ⋮ (góc trên bên phải) → “Cho phép cài đặt bị hạn chế” → xác nhận PIN/vân tay.',
       'Công tắc ở bước 2 và 3 không bị mờ thì bỏ qua bước này.',
     ],
-    done: (p) => p.usageAccess && p.accessibility,
+    done: (p) => p.usageAccess && p.overlay,
     button: { text: 'Mở trang thông tin app', onPress: () => LockinCore.openSettings('appInfo') },
   },
   {
@@ -43,10 +43,14 @@ const STEPS: Step[] = [
     button: { text: 'Mở cài đặt', onPress: () => openPermission('usageAccess') },
   },
   {
-    title: info('accessibility').name,
-    lines: [info('accessibility').why, 'Cài đặt → Hỗ trợ → Ứng dụng đã cài đặt → LockIn – Gác cổng → BẬT → Cho phép.'],
-    done: (p) => p.accessibility,
-    button: { text: 'Mở cài đặt Trợ năng', onPress: () => openPermission('accessibility') },
+    title: info('overlay').name,
+    lines: [
+      info('overlay').why,
+      'Cài đặt → Ứng dụng → LockIn → Hiển thị trên ứng dụng khác → BẬT.',
+      'KHÔNG cần bật Trợ năng cho LockIn: app ngân hàng và app nhà nước sẽ từ chối chạy nếu bật.',
+    ],
+    done: (p) => p.overlay,
+    button: { text: 'Mở cài đặt', onPress: () => openPermission('overlay') },
   },
   {
     title: info('notifications').name,

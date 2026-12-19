@@ -27,10 +27,10 @@ export const PERMISSIONS: PermissionInfo[] = [
     critical: true,
   },
   {
-    key: 'accessibility',
-    name: 'Gác cổng (Trợ năng)',
-    why: 'Để khóa app bị giới hạn, kể cả khi LockIn đã tắt.',
-    how: 'Ứng dụng đã cài đặt → LockIn – Gác cổng → BẬT → Cho phép.',
+    key: 'overlay',
+    name: 'Hiển thị trên ứng dụng khác',
+    why: 'Để gác cổng hiện màn khóa khi bạn mở app bị giới hạn, kể cả khi LockIn đã tắt. LockIn không vẽ đè lên app nào.',
+    how: 'Trong trang hiện ra, bật công tắc của LockIn.',
     critical: true,
   },
   {
@@ -58,7 +58,7 @@ export const PERMISSIONS: PermissionInfo[] = [
 
 const SETTINGS_PAGE: Record<PermissionKey, SettingsKind> = {
   usageAccess: 'usage',
-  accessibility: 'accessibility',
+  overlay: 'overlay',
   notifications: 'notifications',
   batteryUnrestricted: 'battery',
   exactAlarm: 'appInfo',

@@ -68,8 +68,8 @@ export default function TodayScreen() {
           <Card accent={COLORS.red}>
             <Text style={styles.warnTitle}>⚠ LockIn chưa đủ quyền</Text>
             <Text style={ui.label}>
-              {!perm?.accessibility
-                ? 'Gác cổng đang TẮT: app bị giới hạn sẽ không bị khóa.'
+              {!perm?.overlay
+                ? 'Chưa bật “Hiển thị trên ứng dụng khác”: gác cổng không hiện được màn khóa.'
                 : 'Chưa có quyền Truy cập dữ liệu sử dụng: không đo được thời gian học.'}
             </Text>
             <Hint color={COLORS.red}>Chạm để xem hướng dẫn bật quyền ›</Hint>

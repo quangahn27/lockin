@@ -66,9 +66,12 @@
       GÁC CỔNG (DESIGN 5.5, bản 8): dịch vụ nền có thông báo cố định. exported=false: chỉ chính LockIn
       bật được. Loại "specialUse" vì không thuộc loại có sẵn nào (nhạc, định vị...); dòng property mô tả
       công dụng (Android yêu cầu với loại này).
+      directBootAware (bản 9, quyết định #34): được bật ngay lúc máy vừa khởi động, CHƯA mở khóa. Lúc đó
+      dịch vụ chỉ hiện thông báo và đợi người dùng mở khóa máy rồi mới đọc Sổ (xem GatekeeperService).
     -->
     <service
       android:name="expo.modules.lockincore.GatekeeperService"
+      android:directBootAware="true"
       android:exported="false"
       android:foregroundServiceType="specialUse">
       <property
@@ -103,11 +106,15 @@
       Hẹn lại báo thức khi khởi động máy, cập nhật LockIn, đổi giờ, đổi múi giờ.
       exported=true vì các sự kiện này do HỆ THỐNG gửi tới; receiver chỉ làm đúng một việc vô hại
       là hẹn lại báo thức, nên app khác có gửi bậy cũng không sao.
+      Bản 9: thêm LOCKED_BOOT_COMPLETED + directBootAware, để nhận tín hiệu khởi động NGAY khi máy hiện
+      màn hình khóa, thay vì đợi ~24 giây tới lượt BOOT_COMPLETED (xem BootPolicy).
     -->
     <receiver
       android:name="expo.modules.lockincore.BootReceiver"
+      android:directBootAware="true"
       android:exported="true">
       <intent-filter>
+        <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
         <action android:name="android.intent.action.TIME_SET" />

@@ -153,6 +153,11 @@ class ReminderReceiver : BroadcastReceiver() {
 /**
  * Hẹn lại báo thức khi: khởi động máy xong, vừa cài bản LockIn mới, đổi giờ, đổi múi giờ (DESIGN 5.8).
  * Các sự kiện này do Android gửi; sự kiện lạ thì bỏ qua.
+ *
+ * Bản 9 (quyết định #34): nhận thêm tín hiệu sớm LOCKED_BOOT_COMPLETED (máy vừa hiện màn hình khóa) để
+ * bật gác cổng ngay, khỏi đợi ~24 giây tới lượt BOOT_COMPLETED. Vì vậy receiver này được đánh dấu
+ * directBootAware trong manifest: Android gọi nó cả khi máy chưa mở khóa, lúc đó KHÔNG được đọc Sổ.
+ * Làm gì trong từng trường hợp là luật của BootPolicy (lớp thuần, có unit test).
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -160,12 +165,24 @@ class BootReceiver : BroadcastReceiver() {
     try {
       val action = intent.action ?: return
       if (action !in ACTIONS) return
-      ReminderAlarms.runAsync(this, context, "hẹn lại báo thức") { app ->
-        val next = ReminderAlarms.reschedule(app)
-        // Bản 8: khởi động máy xong / vừa cài bản mới thì bật gác cổng (dịch vụ nền). Gác cổng bản cũ là
-        // Trợ năng nên Android tự bật; dịch vụ nền thì LockIn phải tự bật.
-        GatekeeperService.start(app)
-        Log.i("LockIn", "$action → hẹn nhắc kế tiếp: ${next?.let { ReminderAlarms.format(it.atMs) } ?: "không có"}")
+      val todo = BootPolicy.onSignal(
+        isLockedBoot = action == Intent.ACTION_LOCKED_BOOT_COMPLETED,
+        unlocked = DirectBootState.isUnlocked(context),
+        gatekeeperWanted = DirectBootState.gatekeeperWanted(context),
+      )
+      Log.i("LockIn", "$action → $todo")
+      when (todo) {
+        BootPolicy.Action.IGNORE -> Unit
+        // Chưa mở khóa: chỉ bật gác cổng (chế độ đợi mở khóa), không đụng Sổ, không hẹn báo thức.
+        // BOOT_COMPLETED tới sau khi mở khóa sẽ hẹn lại báo thức như thường.
+        BootPolicy.Action.START_BEFORE_UNLOCK -> GatekeeperService.startBeforeUnlock(context)
+        BootPolicy.Action.NORMAL -> ReminderAlarms.runAsync(this, context, "hẹn lại báo thức") { app ->
+          val next = ReminderAlarms.reschedule(app)
+          // Bản 8: khởi động máy xong / vừa cài bản mới thì bật gác cổng (dịch vụ nền). Gác cổng bản cũ là
+          // Trợ năng nên Android tự bật; dịch vụ nền thì LockIn phải tự bật.
+          GatekeeperService.start(app)
+          Log.i("LockIn", "$action → hẹn nhắc kế tiếp: ${next?.let { ReminderAlarms.format(it.atMs) } ?: "không có"}")
+        }
       }
     } catch (t: Throwable) {
       Log.e("LockIn", "Lỗi BootReceiver", t)
@@ -174,6 +191,7 @@ class BootReceiver : BroadcastReceiver() {
 
   private companion object {
     val ACTIONS = setOf(
+      Intent.ACTION_LOCKED_BOOT_COMPLETED, // bản 9: tín hiệu sớm, tới khi máy vừa hiện màn hình khóa
       Intent.ACTION_BOOT_COMPLETED,
       Intent.ACTION_MY_PACKAGE_REPLACED,
       Intent.ACTION_TIME_CHANGED,     // "android.intent.action.TIME_SET": người dùng đổi giờ

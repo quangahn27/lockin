@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
@@ -36,6 +37,12 @@ import java.util.TimeZone
  *
  * Lớp này chỉ "đi dây": quyết định nằm ở LockDecider (lớp thuần, có unit test), dữ liệu lấy qua
  * LockinRepository (thủ thư của Sổ).
+ *
+ * Bản 9 (quyết định #34): gác cổng được bật NGAY khi máy vừa khởi động, lúc còn ở màn hình khóa (tín hiệu
+ * LOCKED_BOOT_COMPLETED, xem BootPolicy), thay vì đợi ~24 giây tới lượt BOOT_COMPLETED. Lúc đó Android
+ * còn khóa Sổ và Nhật ký Android, nên gác cổng chỉ hiện thông báo rồi ĐỢI người dùng mở khóa máy (xem
+ * waitForUnlock). Mở khóa xong mới bắt đầu làm việc (beginWork). Vì vậy trong manifest dịch vụ này được
+ * đánh dấu directBootAware.
  *
  * Như bản cũ: MỌI xử lý đều bọc try/catch (quy tắc 6), và việc nặng (đọc Sổ, đọc nhật ký Android) chạy
  * ở một luồng riêng ("worker") để không bao giờ làm đơ máy.
@@ -76,6 +83,29 @@ class GatekeeperService : Service() {
 
   private val usage by lazy { UsageReader(this) }
 
+  /** Luồng chính, để xử lý việc mở khóa máy (đăng ký receiver phải làm ở đây). */
+  private val main = Handler(Looper.getMainLooper())
+
+  /**
+   * Đã bắt đầu làm việc chưa (beginWork). Chưa = máy vừa khởi động, chưa mở khóa: chưa được đọc Sổ.
+   * Ghi ở luồng chính, đọc ở luồng worker → @Volatile.
+   */
+  @Volatile private var begun = false
+
+  /** Đã đăng ký nghe bật/tắt màn hình (chỉ sau beginWork). */
+  private var screenReceiverRegistered = false
+
+  /** Đang nghe "người dùng vừa mở khóa máy" (chỉ khi bật lúc máy chưa mở khóa). */
+  private var unlockReceiverRegistered = false
+
+  /**
+   * Trong 60 giây đầu sau khi bắt đầu làm việc, mỗi nhịp đọc chồng lên 60 giây trước (thay vì 3 giây).
+   * Lý do: ngay sau khi mở khóa máy, Android có thể ghi các lần mở app hơi trễ (đang nạp Nhật ký). Đọc
+   * chồng dài hơn thì không lỡ dòng "TikTok vừa mở" được ghi muộn. Chỉ 60 giây, nên không tốn pin.
+   * Chỉ đọc/ghi trên luồng worker.
+   */
+  private var earlyUntilMs = 0L
+
   /** Một nhịp đọc Nhật ký Android (mỗi 0,4 giây khi đang theo dõi). */
   private val tick = Runnable { safely("tick") { onTick() } }
 
@@ -113,28 +143,80 @@ class GatekeeperService : Service() {
       val t = HandlerThread("lockin-gatekeeper").apply { start() }
       thread = t
       worker = Handler(t.looper)
-      val filter = IntentFilter().apply {
-        addAction(Intent.ACTION_SCREEN_ON)
-        addAction(Intent.ACTION_SCREEN_OFF)
-        addAction(Intent.ACTION_USER_PRESENT)
-      }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-      } else {
-        registerReceiver(screenReceiver, filter)
-      }
       running = true
-      lastEventAtMs = System.currentTimeMillis()
-      Log.i(TAG, "Gác cổng đã bật")
-      post("start") {
-        interactive = getSystemService(PowerManager::class.java).isInteractive
-        repo().log("SERVICE_START", null, "Gác cổng đã bật")
-        // Vừa bật (sau khởi động máy, sau khi bị Android dọn rồi tự bật lại...) thì có thể đang có sẵn
-        // một app bị giới hạn trên màn hình: replan(resync = true) sẽ xem app đó ngay.
-        replan(resync = true)
-      }
+      if (DirectBootState.isUnlocked(this)) beginWork() else waitForUnlock()
     } catch (t: Throwable) {
       Log.e(TAG, "Lỗi khi bật gác cổng", t)
+    }
+  }
+
+  /**
+   * Máy vừa khởi động, người dùng chưa nhập mã PIN (bản 9). Chưa đọc được Sổ nên chưa làm gì, chỉ đợi:
+   *  - nghe tín hiệu "vừa mở khóa máy" (USER_UNLOCKED) của Android;
+   *  - phòng khi tín hiệu tới trễ hoặc không tới: cứ 1 giây tự hỏi lại một lần.
+   * Thông báo "LockIn đang bảo vệ" đã hiện từ onCreate, nên Android giữ dịch vụ sống trong lúc đợi.
+   */
+  private fun waitForUnlock() {
+    Log.i(TAG, "Gác cổng đã bật, đợi mở khóa máy")
+    val filter = IntentFilter(Intent.ACTION_USER_UNLOCKED)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      registerReceiver(unlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+    } else {
+      registerReceiver(unlockReceiver, filter)
+    }
+    unlockReceiverRegistered = true
+    main.postDelayed(unlockPoll, UNLOCK_POLL_MS)
+  }
+
+  private val unlockReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) = onUnlocked()
+  }
+
+  private val unlockPoll = object : Runnable {
+    override fun run() {
+      if (DirectBootState.isUnlocked(this@GatekeeperService)) onUnlocked() else main.postDelayed(this, UNLOCK_POLL_MS)
+    }
+  }
+
+  /** Người dùng vừa mở khóa máy (chạy ở luồng chính; gọi nhiều lần cũng chỉ làm một lần). */
+  private fun onUnlocked() {
+    try {
+      if (begun || !running) return
+      main.removeCallbacks(unlockPoll)
+      if (unlockReceiverRegistered) {
+        unregisterReceiver(unlockReceiver)
+        unlockReceiverRegistered = false
+      }
+      beginWork()
+    } catch (t: Throwable) {
+      Log.e(TAG, "Lỗi khi bắt đầu gác cổng sau mở khóa", t)
+    }
+  }
+
+  /** Bắt đầu làm việc: nghe bật/tắt màn hình, ghi SERVICE_START, xem ngay app đang mở. Cần Sổ. */
+  private fun beginWork() {
+    if (begun) return
+    begun = true
+    val filter = IntentFilter().apply {
+      addAction(Intent.ACTION_SCREEN_ON)
+      addAction(Intent.ACTION_SCREEN_OFF)
+      addAction(Intent.ACTION_USER_PRESENT)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+    } else {
+      registerReceiver(screenReceiver, filter)
+    }
+    screenReceiverRegistered = true
+    lastEventAtMs = System.currentTimeMillis()
+    Log.i(TAG, "Gác cổng bắt đầu làm việc")
+    post("start") {
+      interactive = getSystemService(PowerManager::class.java).isInteractive
+      earlyUntilMs = System.currentTimeMillis() + EARLY_PHASE_MS
+      repo().log("SERVICE_START", null, "Gác cổng đã bật")
+      // Vừa bật (sau khởi động máy, sau khi bị Android dọn rồi tự bật lại...) thì có thể đang có sẵn
+      // một app bị giới hạn trên màn hình: replan(resync = true) sẽ xem app đó ngay.
+      replan(resync = true)
     }
   }
 
@@ -151,7 +233,8 @@ class GatekeeperService : Service() {
     } catch (t: Throwable) {
       Log.e(TAG, "Lỗi khi hiện thông báo gác cổng", t)
     }
-    post("refresh") { replan(resync = false) }
+    // Chưa mở khóa máy thì chưa tính được (cần Sổ): beginWork sẽ tính khi mở khóa.
+    post("refresh") { if (begun) replan(resync = false) }
     return START_STICKY
   }
 
@@ -160,12 +243,17 @@ class GatekeeperService : Service() {
 
   override fun onDestroy() {
     running = false
+    main.removeCallbacks(unlockPoll)
     try {
-      unregisterReceiver(screenReceiver)
+      if (screenReceiverRegistered) unregisterReceiver(screenReceiver)
+      if (unlockReceiverRegistered) unregisterReceiver(unlockReceiver)
     } catch (t: Throwable) {
       Log.w(TAG, "Bỏ đăng ký receiver thất bại", t)
     }
-    try {
+    screenReceiverRegistered = false
+    unlockReceiverRegistered = false
+    // Chưa mở khóa máy thì chưa ghi được Sổ (và cũng chưa ghi SERVICE_START), nên chỉ ghi khi đã làm việc.
+    if (begun) try {
       val detail = if (stoppingOnPurpose) "Gác cổng nghỉ: chưa có app bị giới hạn" else "Gác cổng đã tắt"
       Log.i(TAG, detail)
       repo().log("SERVICE_STOP", null, detail)
@@ -190,6 +278,9 @@ class GatekeeperService : Service() {
     val now = System.currentTimeMillis()
     w.removeCallbacks(replanTask)
     val plan = repo().watchPlan(now, CACHE_MS)
+    // Bản 9: nhớ "gác cổng có việc không" ở vùng đọc được khi máy còn khóa, để lần khởi động sau biết có
+    // cần bật gác cổng từ màn hình khóa không (BootPolicy).
+    DirectBootState.setGatekeeperWanted(this, plan != LockDecider.Watch.Never)
     Log.d(TAG, "Kế hoạch theo dõi: $plan") // chỉ hiện trong logcat (máy ảo), không ghi vào nhật ký gác cổng
     when (plan) {
       LockDecider.Watch.Never -> {
@@ -228,7 +319,8 @@ class GatekeeperService : Service() {
     } else {
       // Đọc chồng lên 3 giây trước: phòng một sự kiện được Android ghi hơi trễ. Đọc lại không sao (xem
       // UsageCalculator.advanceForeground).
-      val events = usage.readEvents(readUntilMs - OVERLAP_MS, now, lookbackMs = 0)
+      val overlap = if (now < earlyUntilMs) EARLY_OVERLAP_MS else OVERLAP_MS
+      val events = usage.readEvents(readUntilMs - overlap, now, lookbackMs = 0)
       if (events != null) {
         readUntilMs = now
         val system = SystemPackages.get(this).get()
@@ -422,6 +514,11 @@ class GatekeeperService : Service() {
     private const val POLL_MS = 400L
     /** Mỗi lần đọc, đọc chồng lên đoạn trước bấy nhiêu, phòng sự kiện được ghi trễ. */
     private const val OVERLAP_MS = 3_000L
+    /** 60 giây đầu sau khi bắt đầu làm việc: đọc chồng dài hơn (xem earlyUntilMs). */
+    private const val EARLY_PHASE_MS = 60_000L
+    private const val EARLY_OVERLAP_MS = 60_000L
+    /** Lúc đợi mở khóa máy: cứ bấy nhiêu tự hỏi lại một lần, phòng tín hiệu USER_UNLOCKED tới trễ. */
+    private const val UNLOCK_POLL_MS = 1_000L
     /** Quá lâu không đọc thì đọc lại từ đầu thay vì đọc nối. */
     private const val MAX_GAP_MS = 10_000L
     /** Khi đang theo dõi, cứ 30 giây tính lại xem còn cần theo dõi không (ví dụ vừa học đủ). */
@@ -448,7 +545,9 @@ class GatekeeperService : Service() {
      */
     fun start(context: Context) {
       try {
-        if (!running && !LockinRepository.get(context).hasRestricted()) return
+        val wanted = LockinRepository.get(context).hasRestricted()
+        DirectBootState.setGatekeeperWanted(context, wanted) // bản 9: cho lần khởi động sau (BootPolicy)
+        if (!running && !wanted) return
         val intent = Intent(context, GatekeeperService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
           context.startForegroundService(intent)
@@ -457,6 +556,24 @@ class GatekeeperService : Service() {
         }
       } catch (t: Throwable) {
         Log.w(TAG, "Chưa bật được gác cổng lúc này", t)
+      }
+    }
+
+    /**
+     * Bản 9: bật gác cổng lúc máy vừa khởi động, CHƯA mở khóa (BootReceiver nhận LOCKED_BOOT_COMPLETED).
+     * Không đọc Sổ (chưa đọc được); BootPolicy đã xem cờ "gác cổng có việc" thay cho Sổ. Android cho bật
+     * dịch vụ nền từ tín hiệu khởi động máy.
+     */
+    fun startBeforeUnlock(context: Context) {
+      try {
+        val intent = Intent(context, GatekeeperService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          context.startForegroundService(intent)
+        } else {
+          context.startService(intent)
+        }
+      } catch (t: Throwable) {
+        Log.w(TAG, "Chưa bật được gác cổng lúc máy còn khóa", t)
       }
     }
   }
